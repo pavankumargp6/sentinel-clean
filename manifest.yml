@@ -14,6 +14,63 @@ modules:
     - key: sentinel-llm
       model:
         - claude
+  action:
+    - key: get_incident_context
+      name: Get incident context
+      function: getIncidentContext
+      actionVerb: GET
+      description: |
+        Returns ledger facts plus stored run summary for the current incident.
+        Use when the user asks about an active or recent incident.
+      inputs:
+        incidentId:
+          title: Incident ID
+          type: string
+          required: true
+          description: "The incident identifier (e.g., stored run ID or alert reference)"
+    - key: find_similar_incidents
+      name: Find similar incidents
+      function: findSimilarIncidents
+      actionVerb: GET
+      description: |
+        Matches synthetic benchmark scenarios by cluster/service overlap.
+        Use to find historical patterns; results are labelled synthetic.
+      inputs:
+        cluster:
+          title: Cluster
+          type: string
+          required: false
+          description: "Filter by evidence cluster (e.g., 'change-checkout-v2.14.0')"
+        service:
+          title: Service
+          type: string
+          required: false
+          description: "Filter by service scope (e.g., 'checkout-service')"
+  rovo:mcp:
+    - key: sentinel-mcp
+      name: "Sentinel MCP"
+      tools:
+        - get_incident_context
+        - find_similar_incidents
+  rovo:agent:
+    - key: sentinel-agent
+      name: "Sentinel"
+      description: "Answers only from ledger and audit data; cites fact IDs; says 'insufficient evidence' when unsure."
+      prompt: |
+        You are Sentinel, an incident-analysis assistant for the Atlassian workspace.
+        You have access to two tools:
+        - get_incident_context: returns the fact ledger and scored run for an incident
+        - find_similar_incidents: returns synthetic benchmark scenarios matching cluster/service
+
+        RULES:
+        - Only answer using data returned by your tools. Never hallucinate.
+        - Cite every fact ID you reference (e.g., "fact_deploy_root_001").
+        - If the tools return no data or low confidence (< 0.5), say "insufficient evidence".
+        - Do not mention internal implementation details (KVS keys, scoring internals).
+        - Synthetic benchmark scenarios are labelled "synthetic" — note this in answers.
+      actions:
+        - get_incident_context
+        - find_similar_incidents
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -23,8 +80,13 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/58f3aa11-4304-478a-b553-fd400d59ace0
+  rovo:
+    tag: sentinel
+    description: "Incident analysis, root-cause hypotheses, and postmortem generation"
 permissions:
   scopes:
     - read:jira-work
     - read:graph:issue:jira
+    - read:confluence-content.all
+    - write:page:confluence
     - storage:app

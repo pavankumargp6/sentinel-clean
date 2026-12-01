@@ -26,6 +26,11 @@ import {
 } from './benchmark.js';
 import { buildPostmortem } from './postmortem.js';
 import {
+  markdownToStorageFormat,
+  buildSpaceLookupPath,
+  buildCreatePageBody,
+} from './confluenceFormat.js';
+import {
   AUDIT_INDEX_KEY,
   AUDIT_INDEX_VERSION,
   auditKey,
@@ -41,7 +46,7 @@ import {
   validateFact,
 } from './ledger.js';
 
-const resolver = new Resolver();
+export const resolver = new Resolver();
 
 // The index is versioned so a future shape change cannot be silently
 // misinterpreted by an older deployment.
@@ -786,6 +791,648 @@ resolver.define('resetDemoData', async () => {
   } catch (error) {
     console.error('resetDemoData failed:', error);
     return { status: 'ERROR', message: errorMessage(error) };
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Task B: MCP/Rovo read-only tools
+// -----------------------------------------------------
+
+/**
+ * Reads all facts from the ledger index and returns them as a summary.
+ * Does not expose raw KVS keys or internal storage details.
+ *
+ * @param {object} params
+ * @param {string} params.incidentId - The incident identifier (used as context; currently returns the full ledger)
+ * @returns {Promise<object>} Ledger facts and stored run summary
+ */
+async function getLedgerFacts() {
+  const indexRaw = await kvs.get(INDEX_KEY);
+  if (
+    !indexRaw ||
+    typeof indexRaw !== 'object' ||
+    !Array.isArray(indexRaw.fact_ids)
+  ) {
+    return { facts: [], count: 0 };
+  }
+
+  const ids = indexRaw.fact_ids.filter((id) => typeof id === 'string');
+  const stored = await Promise.all(
+    ids.map(async (id) => ({ id, fact: await kvs.get(factKey(id)) })),
+  );
+
+  const facts = stored
+    .filter((entry) => entry.fact && typeof entry.fact === 'object')
+    .map((entry) => entry.fact);
+
+  // Return only the fields needed by the agent; omit internal storage keys
+  const summaries = facts.map((fact) => ({
+    fact_id: fact.fact_id,
+    fact_type: fact.fact_type,
+    source_system: fact.source_system,
+    source_ref: fact.source_ref,
+    observed_at: fact.observed_at,
+    service_scope: fact.service_scope,
+    summary: fact.summary,
+    weight: fact.weight,
+    cluster: fact.cluster,
+    environment: fact.environment,
+  }));
+
+  return { facts: summaries, count: summaries.length };
+}
+
+/**
+ * Reads the stored run from KVS and returns a summary.
+ *
+ * @returns {Promise<object|null>} Stored run summary or null if not found
+ */
+async function getStoredRunSummary() {
+  const runRaw = await kvs.get(LAST_RUN_KEY);
+  if (!isStoredRun(runRaw)) {
+    return null;
+  }
+  // Return a summary without raw hypothesis objects (those are large)
+  const topHypothesis =
+    runRaw.hypotheses.find((h) => h && h.rank === 1) || runRaw.hypotheses[0] || null;
+
+  return {
+    version: runRaw.version,
+    created_at: runRaw.created_at,
+    source: runRaw.source,
+    model: runRaw.model,
+    fallback_used: runRaw.fallback_used,
+    fallback_reason: runRaw.fallback_reason,
+    hypothesis_count: runRaw.count,
+    top_hypothesis: topHypothesis
+      ? {
+          hypothesis_id: topHypothesis.hypothesis_id,
+          summary: topHypothesis.summary,
+          confidence: topHypothesis.confidence,
+          insufficient_evidence: topHypothesis.insufficient_evidence,
+          causal_cluster_count: topHypothesis.causal_cluster_count,
+          citations: topHypothesis.citations?.map((c) => ({
+            fact_id: c.fact_id,
+            stance: c.stance,
+            role: c.role,
+          })) || [],
+        }
+      : null,
+  };
+}
+
+/**
+ * Gets incident context: ledger facts + stored run summary.
+ * Pure read — no writes, no mutations.
+ *
+ * @param {object} payload - Forge action payload
+ * @param {object} payload.inputs - Input parameters
+ * @param {string} payload.inputs.incidentId - Incident identifier (currently unused; returns full ledger)
+ * @returns {Promise<object>} Context object
+ */
+resolver.define('getIncidentContext', async (payload) => {
+  try {
+    const { incidentId } = payload.inputs || {};
+    // incidentId is accepted for future filtering; currently returns full ledger
+    if (typeof incidentId !== 'string' || incidentId.trim().length === 0) {
+      return {
+        status: 'ERROR',
+        message: 'incidentId is required and must be a non-empty string',
+      };
+    }
+
+    const [ledger, storedRun] = await Promise.all([
+      getLedgerFacts(),
+      getStoredRunSummary(),
+    ]);
+
+    return {
+      status: 'SUCCESS',
+      incident_id: incidentId.trim(),
+      ledger: ledger.facts,
+      ledger_count: ledger.count,
+      stored_run: storedRun,
+      // Metadata for the agent to cite
+      source: 'ledger+runStore',
+      synthetic: false,
+    };
+  } catch (error) {
+    console.error('getIncidentContext failed:', error);
+    return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+/**
+ * Finds similar synthetic benchmark scenarios by cluster/service overlap.
+ * Pure read — no writes, no mutations. Results are labelled synthetic.
+ *
+ * @param {object} payload - Forge action payload
+ * @param {object} payload.inputs - Input parameters
+ * @param {string} [payload.inputs.cluster] - Filter by evidence cluster
+ * @param {string} [payload.inputs.service] - Filter by service scope
+ * @returns {Promise<object>} Matching scenarios
+ */
+resolver.define('findSimilarIncidents', async (payload) => {
+  try {
+    const { cluster, service } = payload.inputs || {};
+    const scenarios = buildBenchmarkScenarios();
+
+    let filtered = scenarios;
+    if (typeof cluster === 'string' && cluster.trim().length > 0) {
+      const clusterFilter = cluster.trim();
+      filtered = filtered.filter((scenario) =>
+        scenario.facts.some((fact) => fact.cluster === clusterFilter),
+      );
+    }
+    if (typeof service === 'string' && service.trim().length > 0) {
+      const serviceFilter = service.trim();
+      filtered = filtered.filter((scenario) =>
+        scenario.facts.some((fact) =>
+          Array.isArray(fact.service_scope) &&
+          fact.service_scope.includes(serviceFilter),
+        ),
+      );
+    }
+
+    // Return summaries (not raw ground truth or full fact objects)
+    const summaries = filtered.map((scenario) => ({
+      scenario_id: scenario.id,
+      fact_count: scenario.facts.length,
+      clusters: Array.from(
+        new Set(scenario.facts.map((f) => f.cluster).filter((c) => typeof c === 'string')),
+      ),
+      services: Array.from(
+        new Set(
+          scenario.facts.flatMap((f) =>
+            Array.isArray(f.service_scope) ? f.service_scope : [],
+          ),
+        ),
+      ),
+      // Ground truth type only — not the fact IDs (those are the answer key)
+      ground_truth_type: scenario.ground_truth.abstain === true ? 'abstain' : 'cause_fact_ids',
+      // Explicitly label as synthetic per requirements
+      synthetic: true,
+      label: BENCHMARK_LABEL,
+    }));
+
+    return {
+      status: 'SUCCESS',
+      scenarios: summaries,
+      count: summaries.length,
+      filter: { cluster: cluster?.trim() || null, service: service?.trim() || null },
+      source: 'benchmarkFixtures',
+      synthetic: true,
+    };
+  } catch (error) {
+    console.error('findSimilarIncidents failed:', error);
+    return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Import from Jira/Confluence (read-only)
+// ---------------------------------------------------------------------------
+
+import { route } from '@forge/api';
+
+/**
+ * Extracts a deterministic cluster identifier from a Jira issue.
+ * Prefers a custom field (e.g., "Linked Change" or "Change ID"); falls back to issue key.
+ */
+function extractClusterFromIssue(issue) {
+  // Common custom field IDs for change tracking - adjust per site
+  const changeFieldKeys = ['customfield_10030', 'customfield_10031', 'customfield_10032'];
+  for (const fieldKey of changeFieldKeys) {
+    const value = issue.fields?.[fieldKey];
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return `change-${value.trim().replace(/[^a-z0-9_-]/gi, '_')}`;
+    }
+    if (value?.value && typeof value.value === 'string') {
+      return `change-${value.value.trim().replace(/[^a-z0-9_-]/gi, '_')}`;
+    }
+  }
+  // Fallback: use the issue key itself as the cluster basis
+  return `change-${issue.key}`;
+}
+
+/**
+ * Extracts environment label from a Jira issue.
+ * Looks for common environment custom fields; defaults to 'production'.
+ */
+function extractEnvironmentFromIssue(issue) {
+  const envFieldKeys = ['customfield_10020', 'customfield_10021', 'customfield_10022', 'environment'];
+  for (const fieldKey of envFieldKeys) {
+    const value = issue.fields?.[fieldKey];
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value.trim().toLowerCase();
+    }
+    if (value?.value && typeof value.value === 'string') {
+      return value.value.trim().toLowerCase();
+    }
+  }
+  return 'production';
+}
+
+/**
+ * Builds a deterministic fact_id for a Jira issue.
+ */
+function jiraIssueFactId(issueKey) {
+  return `fact_jira_${issueKey.replace(/[^a-z0-9]/gi, '_')}`;
+}
+
+/**
+ * Builds a deterministic fact_id for a Confluence runbook step.
+ */
+function confluenceStepFactId(pageId, stepIndex) {
+  return `fact_confluence_${pageId}_step_${stepIndex}`;
+}
+
+/**
+ * Maps a Jira issue to a Sentinel fact (jira_issue type).
+ */
+function mapJiraIssueToFact(issue) {
+  const observedAt = issue.fields?.created
+    ? new Date(issue.fields.created).toISOString()
+    : new Date().toISOString();
+
+  const serviceScope = issue.fields?.components
+    ? issue.fields.components.map((c) => c.name).filter(Boolean)
+    : [issue.fields?.project?.key || 'unknown'].filter(Boolean);
+
+  return createFact({
+    fact_id: jiraIssueFactId(issue.key),
+    fact_type: 'jira_issue',
+    source_system: 'jira',
+    source_ref: issue.key,
+    observed_at: observedAt,
+    service_scope: serviceScope.length > 0 ? serviceScope : ['unknown'],
+    summary: issue.fields?.summary ? `Jira ${issue.key}: ${issue.fields.summary}` : `Jira ${issue.key}`,
+    weight: 0.65, // Default prior for imported issues
+    cluster: extractClusterFromIssue(issue),
+    environment: extractEnvironmentFromIssue(issue),
+  });
+}
+
+/**
+ * Maps Confluence page body (storage format) to runbook_step facts.
+ * Extracts numbered/list steps from the page content.
+ */
+function mapConfluencePageToSteps(page, pageId) {
+  const body = page.body?.storage?.value || page.body?.atlas_doc_format?.value || '';
+  if (!body || typeof body !== 'string') {
+    return [];
+  }
+
+  // Simple extraction: find list items or numbered steps in the HTML
+  // This is a best-effort parser for storage format
+  const steps = [];
+
+  // Match <li>...</li> or <p>1. ...</p> patterns
+  const liMatches = body.match(/<li[^>]*>([\s\S]*?)<\/li>/gi) || [];
+  const pMatches = body.match(/<p[^>]*>\s*\d+[\.\)]\s*([\s\S]*?)<\/p>/gi) || [];
+
+  const allMatches = [...liMatches, ...pMatches];
+  for (let i = 0; i < allMatches.length; i++) {
+    const match = allMatches[i];
+    // Strip HTML tags for summary
+    const text = match.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (text.length < 10 || text.length > 500) continue; // Skip too short/long
+
+    try {
+      const fact = createFact({
+        fact_id: confluenceStepFactId(pageId, i + 1),
+        fact_type: 'runbook_step',
+        source_system: 'confluence',
+        source_ref: `${pageId}#step-${i + 1}`,
+        observed_at: page.version?.when
+          ? new Date(page.version.when).toISOString()
+          : new Date().toISOString(),
+        service_scope: page.space?.key ? [page.space.key] : ['unknown'],
+        summary: `Runbook ${page.title || pageId} step ${i + 1}: ${text}`,
+        weight: 0.55,
+        cluster: `runbook-${page.space?.key || 'unknown'}-${(page.title || 'untitled').replace(/[^a-z0-9]/gi, '_').slice(0, 40)}`,
+        environment: page.space?.key ? page.space.key.toLowerCase() : 'unknown',
+      });
+      steps.push(fact);
+    } catch (e) {
+      // Skip invalid facts
+      console.warn('Skipping invalid runbook step fact:', e.message);
+    }
+  }
+
+  return steps;
+}
+
+/**
+ * Imports recent Jira issues from a project and stores them as facts.
+ * Read-only — does not modify Jira.
+ */
+resolver.define('importJiraIssues', async (payload) => {
+  try {
+    const { projectKey, jql, maxResults = 50 } = payload.inputs || {};
+    if (!projectKey || typeof projectKey !== 'string' || projectKey.trim().length === 0) {
+      return { status: 'ERROR', message: 'projectKey is required' };
+    }
+
+    const projectKeyTrimmed = projectKey.trim().toUpperCase();
+    const finalJql = jql && typeof jql === 'string' && jql.trim().length > 0
+      ? jql.trim()
+      : `project = ${projectKeyTrimmed} ORDER BY created DESC`;
+
+    const safeMaxResults = Math.min(Math.max(1, Number(maxResults) || 50), 100);
+
+    // Call Jira Search API
+    const response = await api.asUser().requestJira(
+      route`/rest/api/3/search/jql`,
+      {
+        method: 'POST',
+        headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jql: finalJql, maxResults: safeMaxResults, fields: ['summary', 'created', 'components', 'project'] }),
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => 'Unknown error');
+      return { status: 'ERROR', message: `Jira API ${response.status}: ${errText}` };
+    }
+
+    const data = await response.json();
+    const issues = data.issues || [];
+
+    if (issues.length === 0) {
+      return { status: 'SUCCESS', imported: 0, facts: [], message: 'No issues found matching the query' };
+    }
+
+    // Map issues to facts
+    const facts = [];
+    const errors = [];
+    for (const issue of issues) {
+      try {
+        const fact = mapJiraIssueToFact(issue);
+        // Check if fact already exists (by fact_id) to avoid overwriting demo facts
+        const existingKey = factKey(fact.fact_id);
+        const existing = await kvs.get(existingKey);
+        if (existing) {
+          errors.push(`Fact ${fact.fact_id} already exists, skipping`);
+          continue;
+        }
+        await kvs.set(existingKey, fact, { keyPolicy: 'FAIL_IF_EXISTS' });
+        facts.push({
+          fact_id: fact.fact_id,
+          fact_type: fact.fact_type,
+          source_system: fact.source_system,
+          source_ref: fact.source_ref,
+          summary: fact.summary,
+          cluster: fact.cluster,
+          environment: fact.environment,
+        });
+      } catch (e) {
+        errors.push(`Failed to import ${issue.key}: ${e.message}`);
+      }
+    }
+
+    // Rebuild index with new fact IDs
+    const currentIndex = await kvs.get(INDEX_KEY);
+    const existingIds = (currentIndex?.fact_ids || []).filter((id) => typeof id === 'string');
+    const newIds = facts.map((f) => f.fact_id);
+    const allIds = [...new Set([...existingIds, ...newIds])];
+    await kvs.set(INDEX_KEY, { version: INDEX_VERSION, fact_ids: allIds }, { keyPolicy: 'OVERRIDE' });
+
+    return {
+      status: 'SUCCESS',
+      imported: facts.length,
+      facts,
+      errors: errors.length > 0 ? errors : undefined,
+      query: { projectKey: projectKeyTrimmed, jql: finalJql, maxResults: safeMaxResults },
+    };
+  } catch (error) {
+    console.error('importJiraIssues failed:', error);
+    return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+/**
+ * Imports a Confluence page as runbook_step facts.
+ * Read-only — does not modify Confluence.
+ */
+resolver.define('importConfluenceRunbook', async (payload) => {
+  try {
+    const { pageId } = payload.inputs || {};
+    if (!pageId || typeof pageId !== 'string' || pageId.trim().length === 0) {
+      return { status: 'ERROR', message: 'pageId is required' };
+    }
+
+    const pageIdTrimmed = pageId.trim();
+
+    // Call Confluence Page API with body in storage format
+    const response = await api.asUser().requestConfluence(
+      route`/wiki/api/v2/pages/${pageIdTrimmed}?body-format=storage`
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => 'Unknown error');
+      if (response.status === 404) {
+        return { status: 'ERROR', message: 'Confluence page not found' };
+      }
+      if (response.status === 403) {
+        return { status: 'ERROR', message: 'Access denied to Confluence page' };
+      }
+      return { status: 'ERROR', message: `Confluence API ${response.status}: ${errText}` };
+    }
+
+    const page = await response.json();
+
+    // Map page to step facts
+    const stepFacts = mapConfluencePageToSteps(page, pageIdTrimmed);
+
+    if (stepFacts.length === 0) {
+      return { status: 'SUCCESS', imported: 0, facts: [], message: 'No runbook steps extracted from page' };
+    }
+
+    // Store facts (skip if already exist)
+    const facts = [];
+    const errors = [];
+    for (const fact of stepFacts) {
+      try {
+        const existingKey = factKey(fact.fact_id);
+        const existing = await kvs.get(existingKey);
+        if (existing) {
+          errors.push(`Fact ${fact.fact_id} already exists, skipping`);
+          continue;
+        }
+        await kvs.set(existingKey, fact, { keyPolicy: 'FAIL_IF_EXISTS' });
+        facts.push({
+          fact_id: fact.fact_id,
+          fact_type: fact.fact_type,
+          source_system: fact.source_system,
+          source_ref: fact.source_ref,
+          summary: fact.summary,
+          cluster: fact.cluster,
+          environment: fact.environment,
+        });
+      } catch (e) {
+        errors.push(`Failed to import step: ${e.message}`);
+      }
+    }
+
+    // Rebuild index
+    const currentIndex = await kvs.get(INDEX_KEY);
+    const existingIds = (currentIndex?.fact_ids || []).filter((id) => typeof id === 'string');
+    const newIds = facts.map((f) => f.fact_id);
+    const allIds = [...new Set([...existingIds, ...newIds])];
+    await kvs.set(INDEX_KEY, { version: INDEX_VERSION, fact_ids: allIds }, { keyPolicy: 'OVERRIDE' });
+
+    return {
+      status: 'SUCCESS',
+      imported: facts.length,
+      facts,
+      errors: errors.length > 0 ? errors : undefined,
+      page: { id: pageIdTrimmed, title: page.title, spaceKey: page.space?.key },
+    };
+  } catch (error) {
+    console.error('importConfluenceRunbook failed:', error);
+    return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+/**
+ * Returns counts of imported vs seeded facts for the UI badge.
+ */
+resolver.define('getFactSourceCounts', async () => {
+  try {
+    const indexRaw = await kvs.get(INDEX_KEY);
+    if (!indexRaw || !Array.isArray(indexRaw.fact_ids)) {
+      return { status: 'SUCCESS', seeded: 0, imported: 0, total: 0 };
+    }
+
+    const ids = indexRaw.fact_ids.filter((id) => typeof id === 'string');
+    let seeded = 0;
+    let imported = 0;
+
+    for (const id of ids) {
+      const fact = await kvs.get(factKey(id));
+      if (fact && fact.source_system) {
+        if (fact.source_system === 'jira' || fact.source_system === 'confluence') {
+          imported++;
+        } else {
+          seeded++;
+        }
+      } else {
+        seeded++; // Legacy/demo facts
+      }
+    }
+
+    return { status: 'SUCCESS', seeded, imported, total: ids.length };
+  } catch (error) {
+    console.error('getFactSourceCounts failed:', error);
+    return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Publish postmortem to Confluence
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolves a Confluence space key to a numeric space ID.
+ * @param {string} spaceKey - The space key (e.g., "OPS")
+ * @returns {Promise<string|null>} The space ID or null if not found
+ */
+async function resolveSpaceId(spaceKey) {
+  if (!spaceKey || typeof spaceKey !== 'string') {
+    return null;
+  }
+  try {
+    const response = await api.asUser().requestConfluence(
+      buildSpaceLookupPath(spaceKey.trim())
+    );
+    if (!response.ok) {
+      return null;
+    }
+    const data = await response.json();
+    const results = data.results || [];
+    if (results.length > 0 && results[0].id) {
+      return String(results[0].id);
+    }
+    return null;
+  } catch (error) {
+    console.error('resolveSpaceId failed:', error);
+    return null;
+  }
+}
+
+/**
+ * Creates a Confluence page from Markdown postmortem content.
+ * Pure read + write to Confluence (as the invoking user).
+ * Does not modify any Sentinel stored data.
+ */
+resolver.define('publishPostmortemToConfluence', async (payload) => {
+  try {
+    const { spaceKey, title, postmortemMarkdown } = payload.inputs || {};
+
+    if (!spaceKey || typeof spaceKey !== 'string' || spaceKey.trim().length === 0) {
+      return { status: 'ERROR', message: 'spaceKey is required' };
+    }
+    if (!title || typeof title !== 'string' || title.trim().length === 0) {
+      return { status: 'ERROR', message: 'title is required' };
+    }
+    if (!postmortemMarkdown || typeof postmortemMarkdown !== 'string') {
+      return { status: 'ERROR', message: 'postmortemMarkdown is required' };
+    }
+
+    // Resolve space key to space ID
+    const spaceId = await resolveSpaceId(spaceKey.trim());
+    if (!spaceId) {
+      return { status: 'ERROR', message: `Space "${spaceKey.trim()}" not found or not accessible` };
+    }
+
+    // Convert Markdown to Confluence storage format
+    const storageFormatBody = markdownToStorageFormat(postmortemMarkdown);
+
+    // Create the page
+    const createBody = buildCreatePageBody({
+      spaceId,
+      title: title.trim(),
+      body: storageFormatBody,
+      status: 'current',
+    });
+
+    const createResponse = await api.asUser().requestConfluence(
+      '/wiki/api/v2/pages',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(createBody),
+      }
+    );
+
+    if (!createResponse.ok) {
+      const errText = await createResponse.text().catch(() => 'Unknown error');
+      let message = `Confluence API ${createResponse.status}: ${errText}`;
+      if (createResponse.status === 403) {
+        message = 'Access denied: you do not have permission to create pages in this space';
+      } else if (createResponse.status === 400) {
+        message = `Invalid request: ${errText}`;
+      }
+      return { status: 'ERROR', message };
+    }
+
+    const createdPage = await createResponse.json();
+    const pageId = createdPage.id;
+    const pageUrl = createdPage._links?.webui
+      ? `https://${api.asUser().requestConfluence('').hostname}${createdPage._links.webui}`
+      : `https://your-domain.atlassian.net/wiki/spaces/${spaceId}/pages/${pageId}`;
+
+    return {
+      status: 'SUCCESS',
+      pageId,
+      pageUrl,
+      pageTitle: createdPage.title,
+      spaceKey: spaceKey.trim(),
+    };
+  } catch (error) {
+    console.error('publishPostmortemToConfluence failed:', error);
+    return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
   }
 });
 

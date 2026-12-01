@@ -1,13 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Badge,
+  Box,
   Button,
   CodeBlock,
   DynamicTable,
+  Inline,
+  Lozenge,
   SectionMessage,
+  Stack,
   Strong,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   TextArea,
+  TextField,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -189,8 +198,8 @@ function evidenceFor(hypothesis) {
     citations.length > 0
       ? citations.join(', ')
       : validIds.length > 0
-        ? validIds.join(', ')
-        : 'None';
+      ? validIds.join(', ')
+      : 'None';
   const hallucinationNote =
     rejectedIds.length > 0
       ? ` (Blocked: ${rejectedIds.length} hallucinated facts)`
@@ -407,6 +416,40 @@ function sourceLabel(run) {
   return run.fallback_used || run.source === 'mock' ? 'Mock (fallback)' : 'LLM';
 }
 
+function SourceBadge({ source, fallback }) {
+  if (fallback) {
+    return <Lozenge appearance="warning" text="Mock (fallback)" />;
+  }
+  return source === 'llm' ? (
+    <Lozenge appearance="success" text="LLM" />
+  ) : (
+    <Lozenge appearance="default" text="Mock" />
+  );
+}
+
+function FactSourceBadge({ sourceSystem }) {
+  if (sourceSystem === 'jira') {
+    return <Lozenge appearance="default" text="Jira" />;
+  }
+  if (sourceSystem === 'confluence') {
+    return <Lozenge appearance="default" text="Confluence" />;
+  }
+  return <Lozenge appearance="default" text="Demo" />;
+}
+
+function ConfidenceLozenge({ confidence }) {
+  if (!Number.isFinite(confidence)) {
+    return <Lozenge appearance="default" text="n/a" />;
+  }
+  if (confidence >= 0.7) {
+    return <Lozenge appearance="success" text={confidence.toFixed(2)} />;
+  }
+  if (confidence >= 0.4) {
+    return <Lozenge appearance="warning" text={confidence.toFixed(2)} />;
+  }
+  return <Lozenge appearance="removed" text={confidence.toFixed(2)} />;
+}
+
 const App = () => {
   const [facts, setFacts] = useState([]);
   const [hypotheses, setHypotheses] = useState([]);
@@ -430,6 +473,25 @@ const App = () => {
   }));
   const [isBenchmarkLoading, setIsBenchmarkLoading] = useState(false);
 
+  // Import from Jira/Confluence
+  const [jiraProjectKey, setJiraProjectKey] = useState('');
+  const [jiraJql, setJiraJql] = useState('');
+  const [jiraMaxResults, setJiraMaxResults] = useState('50');
+  const [confluencePageId, setConfluencePageId] = useState('');
+  const [importResult, setImportResult] = useState(null);
+  const [isImportLoading, setIsImportLoading] = useState(false);
+  const [sourceCounts, setSourceCounts] = useState({ seeded: 0, imported: 0, total: 0 });
+
+  // Publish to Confluence
+  const [confluenceSpaceKey, setConfluenceSpaceKey] = useState('');
+  const [confluencePageTitle, setConfluencePageTitle] = useState('');
+  const [publishResult, setPublishResult] = useState(null);
+  const [isPublishLoading, setIsPublishLoading] = useState(false);
+  const [showPublishModal, setShowPublishModal] = useState(false);
+
+  // First run onboarding
+  const [showOnboarding, setShowOnboarding] = useState(false);
+
   const readLedger = async () => {
     const result = await invoke('getLedger');
     if (!result || result.status !== 'SUCCESS') {
@@ -451,6 +513,21 @@ const App = () => {
       setAuditLog(Array.isArray(result.audits) ? result.audits : []);
     } catch (error) {
       console.warn('getAuditLog failed:', messageFor(error));
+    }
+  };
+
+  const loadSourceCounts = async () => {
+    try {
+      const result = await invoke('getFactSourceCounts');
+      if (result && result.status === 'SUCCESS') {
+        setSourceCounts({
+          seeded: result.seeded || 0,
+          imported: result.imported || 0,
+          total: result.total || 0,
+        });
+      }
+    } catch (error) {
+      console.warn('getFactSourceCounts failed:', messageFor(error));
     }
   };
 
@@ -483,7 +560,7 @@ const App = () => {
             : {
                 appearance: 'information',
                 title: 'Ledger is empty',
-                text: 'Click Load demo scenario to write the demo facts.',
+                text: 'Click "Load demo scenario" to write the demo facts.',
               },
         );
       } catch (error) {
@@ -499,15 +576,23 @@ const App = () => {
     })();
 
     loadAuditLog();
+    loadSourceCounts();
 
     return () => {
       active = false;
     };
   }, []);
 
+  useEffect(() => {
+    if (facts.length === 0 && !showOnboarding) {
+      setShowOnboarding(true);
+    }
+  }, [facts]);
+
   const handleLoad = async () => {
     setIsLoading(true);
     setMessage(null);
+    setShowOnboarding(false);
     try {
       const loadResult = await invoke('loadDemoScenario');
       if (!loadResult || loadResult.status !== 'SUCCESS') {
@@ -570,6 +655,86 @@ const App = () => {
       });
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleImportJira = async () => {
+    if (!jiraProjectKey.trim()) {
+      setMessage({
+        appearance: 'error',
+        title: 'Project key required',
+        text: 'Enter a Jira project key (e.g., OPS, PROJ).',
+      });
+      return;
+    }
+    setIsImportLoading(true);
+    setMessage(null);
+    setImportResult(null);
+    try {
+      const result = await invoke('importJiraIssues', {
+        projectKey: jiraProjectKey.trim().toUpperCase(),
+        jql: jiraJql.trim() || undefined,
+        maxResults: Number(jiraMaxResults) || 50,
+      });
+      if (!result || result.status !== 'SUCCESS') {
+        throw new Error((result && result.message) || 'importJiraIssues did not complete.');
+      }
+      setImportResult({ type: 'jira', ...result });
+      await loadSourceCounts();
+      const nextFacts = await readLedger();
+      setFacts(nextFacts);
+      setMessage({
+        appearance: result.errors ? 'warning' : 'success',
+        title: 'Jira import complete',
+        text: `Imported ${result.imported} issue${result.imported === 1 ? '' : 's'} as facts.${result.errors ? ` ${result.errors.length} skipped.` : ''}`,
+      });
+    } catch (error) {
+      setMessage({
+        appearance: 'error',
+        title: 'Jira import failed',
+        text: messageFor(error),
+      });
+    } finally {
+      setIsImportLoading(false);
+    }
+  };
+
+  const handleImportConfluence = async () => {
+    if (!confluencePageId.trim()) {
+      setMessage({
+        appearance: 'error',
+        title: 'Page ID required',
+        text: 'Enter a Confluence page ID (numeric, e.g., 123456).',
+      });
+      return;
+    }
+    setIsImportLoading(true);
+    setMessage(null);
+    setImportResult(null);
+    try {
+      const result = await invoke('importConfluenceRunbook', {
+        pageId: confluencePageId.trim(),
+      });
+      if (!result || result.status !== 'SUCCESS') {
+        throw new Error((result && result.message) || 'importConfluenceRunbook did not complete.');
+      }
+      setImportResult({ type: 'confluence', ...result });
+      await loadSourceCounts();
+      const nextFacts = await readLedger();
+      setFacts(nextFacts);
+      setMessage({
+        appearance: result.errors ? 'warning' : 'success',
+        title: 'Confluence import complete',
+        text: `Imported ${result.imported} runbook step${result.imported === 1 ? '' : 's'} as facts.${result.errors ? ` ${result.errors.length} skipped.` : ''}`,
+      });
+    } catch (error) {
+      setMessage({
+        appearance: 'error',
+        title: 'Confluence import failed',
+        text: messageFor(error),
+      });
+    } finally {
+      setIsImportLoading(false);
     }
   };
 
@@ -647,8 +812,8 @@ const App = () => {
         title: result.proposal
           ? 'Remediation proposal ready'
           : result.needs_run
-            ? 'Run the Hypothesis Engine first'
-            : 'No proposal',
+          ? 'Run the Hypothesis Engine first'
+          : 'No proposal',
         text: result.proposal
           ? `Proposed ${result.proposal.action} for ${result.proposal.target}.`
           : result.reason || 'No qualifying hypothesis.',
@@ -733,6 +898,68 @@ const App = () => {
     }
   };
 
+  const handleOpenPublishModal = () => {
+    if (postmortem && postmortem.available && postmortem.markdown) {
+      setConfluencePageTitle(`Postmortem: ${new Date().toISOString().split('T')[0]}`);
+      setConfluenceSpaceKey('');
+      setPublishResult(null);
+      setShowPublishModal(true);
+    }
+  };
+
+  const handleClosePublishModal = () => {
+    setShowPublishModal(false);
+    setPublishResult(null);
+  };
+
+  const handlePublishToConfluence = async () => {
+    if (!confluenceSpaceKey.trim() || !confluencePageTitle.trim()) {
+      setMessage({
+        appearance: 'error',
+        title: 'Missing fields',
+        text: 'Both space key and page title are required.',
+      });
+      return;
+    }
+    if (!postmortem || !postmortem.available || !postmortem.markdown) {
+      setMessage({
+        appearance: 'error',
+        title: 'No postmortem',
+        text: 'Generate a postmortem first.',
+      });
+      return;
+    }
+    setIsPublishLoading(true);
+    setMessage(null);
+    setPublishResult(null);
+    try {
+      const result = await invoke('publishPostmortemToConfluence', {
+        spaceKey: confluenceSpaceKey.trim().toUpperCase(),
+        title: confluencePageTitle.trim(),
+        postmortemMarkdown: postmortem.markdown,
+      });
+      if (!result || result.status !== 'SUCCESS') {
+        throw new Error((result && result.message) || 'publishPostmortemToConfluence did not complete.');
+      }
+      setPublishResult(result);
+      setShowPublishModal(false);
+      setMessage({
+        appearance: 'success',
+        title: 'Published to Confluence',
+        text: `Page created: ${result.pageTitle}`,
+      });
+    } catch (error) {
+      setPublishResult({ status: 'ERROR', message: messageFor(error) });
+      setMessage({
+        appearance: 'error',
+        title: 'Publish failed',
+        text: messageFor(error),
+      });
+    } finally {
+      setIsPublishLoading(false);
+    }
+  };
+
   const handleRunBenchmark = async () => {
     setIsBenchmarkLoading(true);
     setBenchmarkResults([]);
@@ -746,11 +973,6 @@ const App = () => {
       let lastCount = -1;
       let finished = false;
 
-      // The resolver runs one synthetic scenario per invocation so a real
-      // model call stays inside the 25 s resolver limit. It returns the
-      // remaining IDs; call it again until every scenario has a result. The
-      // cap prevents an accidental infinite loop if a response makes no
-      // progress.
       for (let attempt = 0; attempt < 6; attempt += 1) {
         const result = await invoke('runBenchmark', {
           completed_scenario_ids: completed,
@@ -777,7 +999,6 @@ const App = () => {
           break;
         }
         if (merged.length <= lastCount) {
-          // No new scenario result. Stop instead of looping forever.
           break;
         }
         lastCount = merged.length;
@@ -824,289 +1045,629 @@ const App = () => {
     isProposalLoading ||
     isDecisionLoading ||
     isPostmortemLoading ||
-    isBenchmarkLoading;
+    isBenchmarkLoading ||
+    isImportLoading ||
+    isPublishLoading;
 
   return (
     <>
-      <Strong>Sentinel Fact Ledger</Strong>
-      <Text>
-        Demo-only evidence for a checkout incident. Loading the scenario writes
-        deterministic fact IDs, so loading it again overwrites the same keys
-        instead of creating duplicates.
-      </Text>
+      {/* Header with onboarding */}
+      <Stack space="space.200">
+        <Box>
+          <Inline alignBlock="center" space="space.300">
+            <Strong>Sentinel Fact Ledger</Strong>
+            <Badge appearance="new">Codegeist 2026</Badge>
+          </Inline>
+        </Box>
 
-      <Button
-        appearance="primary"
-        onClick={handleLoad}
-        isDisabled={isBusy}
-      >
-        Load demo scenario
-      </Button>
-      <Button
-        appearance="danger"
-        onClick={handleReset}
-        isDisabled={isBusy}
-      >
-        Reset demo data
-      </Button>
-
-      {message && (
-        <SectionMessage appearance={message.appearance} title={message.title}>
-          <Text>{message.text}</Text>
-        </SectionMessage>
-      )}
-
-      <DynamicTable
-        caption="Sentinel facts"
-        head={TABLE_HEAD}
-        rows={toRows(facts)}
-        isLoading={isLoading}
-        emptyView="No facts loaded yet. Click Load demo scenario."
-      />
-
-      <Strong>Hypothesis Engine</Strong>
-      <Text>
-        Generates hypotheses with Forge LLM when available, then scores them
-        deterministically against the ledger. If the model is unavailable or
-        returns unusable JSON, this run falls back to the deterministic mock.
-        Citations to facts that do not exist are rejected as hallucinations.
-      </Text>
-
-      <Button
-        appearance="primary"
-        onClick={handleRunHypotheses}
-        isDisabled={isBusy}
-      >
-        Run Hypothesis Engine
-      </Button>
-      {isEngineLoading && <Text>Generating and scoring hypotheses…</Text>}
-      {engineRun && (
-        <Text>
-          {`Source: ${sourceLabel(engineRun)}${
-            engineRun.source === 'llm' && engineRun.model
-              ? ` (${engineRun.model})`
-              : ''
-          }`}
-        </Text>
-      )}
-      {engineRun && engineRun.fallback_used && (
-        <SectionMessage appearance="warning" title="LLM fallback used">
-          <Text>
-            {`This run used the deterministic mock instead of Forge LLM.${
-              engineRun.fallback_reason
-                ? ` Reason: ${engineRun.fallback_reason}`
-                : ''
-            }`}
-          </Text>
-        </SectionMessage>
-      )}
-
-      <DynamicTable
-        caption="Scored hypotheses"
-        head={HYPOTHESIS_TABLE_HEAD}
-        rows={toHypothesisRows(hypotheses)}
-        isLoading={isEngineLoading}
-        emptyView="No hypotheses scored yet. Click Run Hypothesis Engine."
-      />
-
-      <Strong>Remediation Proposal</Strong>
-      <Text>
-        Builds a human-executed proposal from the top-ranked hypothesis. The app
-        does not perform rollbacks or restarts; it records the decision in an
-        audit log.
-      </Text>
-
-      <Button
-        appearance="primary"
-        onClick={handleGetProposal}
-        isDisabled={isBusy}
-      >
-        Get Remediation Proposal
-      </Button>
-      {isProposalLoading && <Text>Building proposal…</Text>}
-
-      {proposalRun && !proposalRun.proposal && (
-        <SectionMessage
-          appearance="warning"
-          title={
-            proposalRun.needs_run
-              ? 'Run the Hypothesis Engine first'
-              : 'No proposal'
-          }
-        >
-          <Text>{proposalRun.reason || 'insufficient evidence'}</Text>
-        </SectionMessage>
-      )}
-
-      {proposalRun && proposalRun.proposal && (
-        <SectionMessage appearance="information" title="Remediation Proposal">
-          <Text>
-            {`Action: ${proposalRun.proposal.action || 'unknown'} · Target: ${proposalRun.proposal.target || 'unknown'} · Confidence: ${formatConfidence(
-              proposalRun.top_hypothesis
-                ? proposalRun.top_hypothesis.confidence
-                : 0,
-            )}`}
-          </Text>
-          <Text>
-            {`Run source: ${sourceLabel(proposalRun)}${
-              proposalRun.source === 'llm' && proposalRun.model
-                ? ` (${proposalRun.model})`
-                : ''
-            }`}
-          </Text>
-          {proposalRun.fallback_used && (
+        {showOnboarding && (
+          <SectionMessage appearance="information" title="Welcome to Sentinel">
             <Text>
-              {`Fallback reason: ${
-                proposalRun.fallback_reason || 'unknown'
-              }`}
+              This app demonstrates incident analysis with a fact-ledger, deterministic scoring,
+              and optional Forge LLM. To get started, click <Strong>Load demo scenario</Strong>
+              below. It will populate the ledger with deterministic facts for a checkout incident.
             </Text>
-          )}
-          {proposalRun.run_created_at && (
-            <Text>{`Run scored at: ${proposalRun.run_created_at}`}</Text>
-          )}
-          <Text>
-            {proposalRun.top_hypothesis
-              ? proposalRun.top_hypothesis.summary
-              : ''}
-          </Text>
-          <Text>Evidence cited:</Text>
-          <DynamicTable
-            caption="Proposal evidence"
-            head={EVIDENCE_HEAD}
-            rows={evidenceRows(
-              proposalRun.top_hypothesis
-                ? proposalRun.top_hypothesis.citations
-                : [],
-            )}
-            emptyView="No evidence cited."
-          />
-          <Text>Blast radius (seeded demo data):</Text>
-          <DynamicTable
-            caption="Blast radius"
-            head={BLAST_RADIUS_HEAD}
-            rows={blastRadiusRows(proposalRun.proposal.blast_radius)}
-            emptyView="No blast radius data for this target."
-          />
-          <Text>Human-executed instructions:</Text>
-          <CodeBlock
-            text={proposalRun.proposal.instructions || ''}
-            language="text"
-          />
-          <Text>Text diff / rollback instructions:</Text>
-          <CodeBlock text={proposalRun.proposal.diff || ''} language="text" />
-          <Text>Note (optional):</Text>
-          <TextArea
-            name="decision-note"
-            placeholder="Add a note for the audit log"
-            value={decisionNote}
-            onChange={(event) =>
-              setDecisionNote(event && event.target ? event.target.value : '')
-            }
-            isDisabled={decision !== null || isDecisionLoading}
-            minimumRows={3}
-          />
-          <Button
-            appearance="primary"
-            onClick={() => handleDecision('approve')}
-            isDisabled={decision !== null || isDecisionLoading}
-          >
-            Approve
-          </Button>
-          <Button
-            appearance="danger"
-            onClick={() => handleDecision('reject')}
-            isDisabled={decision !== null || isDecisionLoading}
-          >
-            Reject
-          </Button>
-          {decision && <Text>{`Decision recorded: ${decision}`}</Text>}
-        </SectionMessage>
-      )}
+            <Text>
+              After loading, use the tabs to explore: <Strong>Evidence</Strong> (facts),
+              <Strong>Hypotheses</Strong> (scored causes), <Strong>Proposal</Strong> (remediation),
+              <Strong>Audit</Strong> (decisions), <Strong>Postmortem</Strong> (Markdown export),
+              and <Strong>Benchmark</Strong> (synthetic evaluation).
+            </Text>
+            <Button
+              appearance="link"
+              onClick={() => setShowOnboarding(false)}
+            >
+              Dismiss
+            </Button>
+          </SectionMessage>
+        )}
 
-      <Strong>Audit Log</Strong>
-      <DynamicTable
-        caption="Audit log"
-        head={AUDIT_HEAD}
-        rows={auditRows(auditLog)}
-        isLoading={isDecisionLoading}
-        emptyView="No decisions recorded yet."
-      />
+        {message && (
+          <SectionMessage appearance={message.appearance} title={message.title}>
+            <Text>{message.text}</Text>
+          </SectionMessage>
+        )}
 
-      <Strong>Postmortem</Strong>
-      <Text>
-        Generates a Markdown postmortem from the stored scored run, the latest
-        proposal, and the audit log. No model call is made. Confluence
-        publishing is not implemented yet.
-      </Text>
-      <Button
-        appearance="primary"
-        onClick={handleGeneratePostmortem}
-        isDisabled={isBusy}
-      >
-        Generate Postmortem
-      </Button>
-      {isPostmortemLoading && <Text>Generating postmortem…</Text>}
-      {postmortem && postmortem.available && (
-        <CodeBlock text={postmortem.markdown} language="text" />
-      )}
-      {postmortem && !postmortem.available && (
-        <SectionMessage appearance="warning" title="No postmortem available">
-          <Text>{postmortem.reason || 'Run the Hypothesis Engine first.'}</Text>
-        </SectionMessage>
-      )}
+        {/* Fact source badge */}
+        {sourceCounts.total > 0 && (
+          <Box>
+            <Inline alignBlock="center" space="space.200">
+              <Text weight="bold">Fact sources:</Text>
+              <Lozenge appearance="default" text={`Seeded: ${sourceCounts.seeded}`} />
+              <Lozenge appearance="default" text={`Imported: ${sourceCounts.imported}`} />
+              <Lozenge appearance="primary" text={`Total: ${sourceCounts.total}`} />
+            </Inline>
+          </Box>
+        )}
 
-      <Strong>Benchmark</Strong>
-      <Text>
-        Runs five synthetic scenarios authored by the developer and compares
-        the predicted cause with the known ground truth. These are evaluation
-        scenarios, not production incidents, and benchmark runs never write to
-        the ledger, proposal store, or audit log. A scenario that falls back to
-        the deterministic mock is shown as not evaluated and excluded from
-        accuracy.
-      </Text>
-      <Button
-        appearance="primary"
-        onClick={handleRunBenchmark}
-        isDisabled={isBusy}
-      >
-        Run Benchmark
-      </Button>
-      {isBenchmarkLoading && <Text>Running synthetic scenarios…</Text>}
-      {benchmarkMetrics && (
-        <>
-          <Text>{`Top-1 accuracy: ${formatAccuracy(
-            benchmarkMetrics.top1_accuracy,
-          )} (${benchmarkMetrics.top1_correct_count}/${
-            benchmarkMetrics.cause_scenario_count
-          })`}</Text>
-          <Text>{`Top-3 accuracy: ${formatAccuracy(
-            benchmarkMetrics.top3_accuracy,
-          )} (${benchmarkMetrics.top3_correct_count}/${
-            benchmarkMetrics.cause_scenario_count
-          })`}</Text>
-          <Text>{`Abstention correctness: ${formatAccuracy(
-            benchmarkMetrics.abstention_correctness,
-          )} (${benchmarkMetrics.abstention_correct_count}/${
-            benchmarkMetrics.abstain_scenario_count
-          })`}</Text>
-          <Text>{`Scenarios evaluated: ${benchmarkMetrics.evaluated_scenario_count}/${benchmarkMetrics.scenario_count}`}</Text>
-          <Text>{`Scenarios passed: ${benchmarkMetrics.passed_count}/${benchmarkMetrics.evaluated_scenario_count} evaluated`}</Text>
-          {benchmarkMetrics.not_evaluated_count > 0 && (
-            <Text>{`Not evaluated (mock fallback): ${benchmarkMetrics.not_evaluated_count}`}</Text>
-          )}
-          <Text>{`Benchmark runs completed: ${benchmarkTallies.runs}`}</Text>
-          <Text>{`Hallucinated citations blocked: ${benchmarkMetrics.hallucinated_citations_blocked}`}</Text>
-          <Text>{`Remediation citations blocked: ${benchmarkMetrics.remediation_citations_blocked}`}</Text>
-          <Text>{`Label: ${BENCHMARK_LABEL}.`}</Text>
-        </>
-      )}
-      <DynamicTable
-        caption={`Benchmark results (${BENCHMARK_LABEL})`}
-        head={BENCHMARK_HEAD}
-        rows={benchmarkRows(benchmarkResults, benchmarkTallies)}
-        isLoading={isBenchmarkLoading}
-        emptyView="No benchmark results yet. Click Run Benchmark."
-      />
+        {/* Main content tabs */}
+        <Tabs id="sentinel-tabs">
+          <TabList>
+            <Tab>Incident</Tab>
+            <Tab>Evidence</Tab>
+            <Tab>Hypotheses</Tab>
+            <Tab>Proposal</Tab>
+            <Tab>Audit</Tab>
+            <Tab>Postmortem</Tab>
+            <Tab>Benchmark</Tab>
+          </TabList>
+
+          {/* Incident Tab - Controls */}
+          <TabPanel>
+            <Stack space="space.300">
+              <Box>
+                <Strong>Quick Actions</Strong>
+                <Text>
+                  Demo-only evidence for a checkout incident. Loading the scenario writes
+                  deterministic fact IDs, so loading it again overwrites the same keys
+                  instead of creating duplicates.
+                </Text>
+                <Inline space="space.200">
+                  <Button
+                    appearance="primary"
+                    onClick={handleLoad}
+                    isDisabled={isBusy}
+                  >
+                    Load demo scenario
+                  </Button>
+                  <Button
+                    appearance="danger"
+                    onClick={handleReset}
+                    isDisabled={isBusy}
+                  >
+                    Reset demo data
+                  </Button>
+                </Inline>
+              </Box>
+
+              <Box>
+                <Strong>Import from Jira / Confluence</Strong>
+                <Text>
+                  Read-only import: fetches recent Jira issues from a project and/or a Confluence
+                  runbook page, maps them to facts, and stores them alongside the demo facts.
+                  Imported facts are labelled with their source (jira/confluence) and never
+                  overwrite existing facts.
+                </Text>
+                <Stack space="space.200">
+                  <TextField
+                    name="jira-project-key"
+                    label="Jira Project Key"
+                    placeholder="e.g., OPS, PROJ"
+                    value={jiraProjectKey}
+                    onChange={(e) => setJiraProjectKey(e.target?.value || '')}
+                    isDisabled={isBusy}
+                  />
+                  <TextField
+                    name="jira-jql"
+                    label="Optional JQL Filter"
+                    placeholder="project = OPS AND created >= -30d"
+                    value={jiraJql}
+                    onChange={(e) => setJiraJql(e.target?.value || '')}
+                    isDisabled={isBusy}
+                  />
+                  <TextField
+                    name="jira-max-results"
+                    label="Max Results"
+                    type="number"
+                    value={jiraMaxResults}
+                    onChange={(e) => setJiraMaxResults(e.target?.value || '50')}
+                    isDisabled={isBusy}
+                  />
+                  <Button
+                    appearance="primary"
+                    onClick={handleImportJira}
+                    isDisabled={isBusy || !jiraProjectKey.trim()}
+                  >
+                    Import Jira Issues
+                  </Button>
+                </Stack>
+                <Stack space="space.200">
+                  <TextField
+                    name="confluence-page-id"
+                    label="Confluence Page ID"
+                    placeholder="e.g., 123456"
+                    value={confluencePageId}
+                    onChange={(e) => setConfluencePageId(e.target?.value || '')}
+                    isDisabled={isBusy}
+                  />
+                  <Button
+                    appearance="primary"
+                    onClick={handleImportConfluence}
+                    isDisabled={isBusy || !confluencePageId.trim()}
+                  >
+                    Import Confluence Runbook
+                  </Button>
+                </Stack>
+                {importResult && (
+                  <SectionMessage
+                    appearance="information"
+                    title={`Imported ${importResult.imported} fact(s) from ${importResult.type === 'jira' ? 'Jira' : 'Confluence'}`}
+                  >
+                    <Text>{importResult.message || ''}</Text>
+                    {importResult.errors && importResult.errors.length > 0 && (
+                      <Text>{`Skipped: ${importResult.errors.slice(0, 3).join('; ')}${importResult.errors.length > 3 ? '...' : ''}`}</Text>
+                    )}
+                  </SectionMessage>
+                )}
+              </Box>
+
+              <Box>
+                <Strong>How Sentinel Scores</Strong>
+                <Text>
+                  Sentinel uses a deterministic, transparent scoring algorithm. No model is involved
+                  in scoring — the LLM only generates hypothesis text. The rules:
+                </Text>
+                <Stack space="space.100">
+                  <Text>• <Strong>Evidence clusters:</Strong> Each fact belongs to a cluster (e.g., a deploy, a Jira ticket). Multiple facts in the same cluster count once (noisy-OR).</Text>
+                  <Text>• <Strong>Support:</Strong> Facts cited as <Strong>supports</Strong> add weight. Facts cited as <Strong>contradicts</Strong> subtract weight.</Text>
+                  <Text>• <Strong>Context:</Strong> Alerts and neutral facts cited as <Strong>context</Strong> add no causal support.</Text>
+                  <Text>• <Strong>Remediation guard:</Strong> Citations to <Strong>remediation_action</Strong> facts are always rejected as root causes.</Text>
+                  <Text>• <Strong>Hallucination guard:</Strong> Citations to non-existent fact IDs are rejected (hallucinated).</Text>
+                  <Text>• <Strong>Confidence:</Strong> <CodeBlock language="text" text="confidence = support × (1 − contradiction)" /> — bounded [0, 1].</Text>
+                  <Text>• <Strong>Insufficient evidence:</Strong> Support &lt; 0.2 → hypothesis marked "Insufficient Evidence" (abstains).</Text>
+                  <Text>• <Strong>Ranking:</Strong> Confidence ↓, then corroboration count ↓, then causal cluster count ↓.</Text>
+                  <Text>• <Strong>Benchmark:</Strong> 5 synthetic scenarios with known ground truth. Mock fallback runs are excluded from accuracy.</Text>
+                </Stack>
+              </Box>
+            </Stack>
+          </TabPanel>
+
+          {/* Evidence Tab - Facts table */}
+          <TabPanel>
+            <Stack space="space.200">
+              <Box>
+                <Inline alignBlock="center" space="space.300">
+                  <Strong>Sentinel Facts</Strong>
+                  <Text color="subtle">
+                    {facts.length} fact{facts.length === 1 ? '' : 's'} in ledger
+                  </Text>
+                </Inline>
+              </Box>
+              <DynamicTable
+                caption="Sentinel facts"
+                head={TABLE_HEAD}
+                rows={toRows(facts)}
+                isLoading={isLoading}
+                emptyView={
+                  <>
+                    <Text>No facts loaded yet.</Text>
+                    <Text color="subtle">Go to the Incident tab and click "Load demo scenario" or import from Jira/Confluence.</Text>
+                  </>
+                }
+              />
+            </Stack>
+          </TabPanel>
+
+          {/* Hypotheses Tab */}
+          <TabPanel>
+            <Stack space="space.200">
+              <Box>
+                <Strong>Hypothesis Engine</Strong>
+                <Text>
+                  Generates hypotheses with Forge LLM when available, then scores them
+                  deterministically against the ledger. If the model is unavailable or
+                  returns unusable JSON, this run falls back to the deterministic mock.
+                  Citations to facts that do not exist are rejected as hallucinations.
+                </Text>
+                <Inline space="space.200">
+                  <Button
+                    appearance="primary"
+                    onClick={handleRunHypotheses}
+                    isDisabled={isBusy}
+                  >
+                    Run Hypothesis Engine
+                  </Button>
+                  {isEngineLoading && <Text>Generating and scoring hypotheses…</Text>}
+                </Inline>
+                {engineRun && (
+                  <Inline space="space.200" alignBlock="center">
+                    <Text>Source:</Text>
+                    <SourceBadge source={engineRun.source} fallback={engineRun.fallback_used} />
+                    {engineRun.source === 'llm' && engineRun.model && (
+                      <Text color="subtle">({engineRun.model})</Text>
+                    )}
+                  </Inline>
+                )}
+                {engineRun && engineRun.fallback_used && (
+                  <SectionMessage appearance="warning" title="LLM fallback used">
+                    <Text>
+                      {`This run used the deterministic mock instead of Forge LLM.${
+                        engineRun.fallback_reason
+                          ? ` Reason: ${engineRun.fallback_reason}`
+                          : ''
+                      }`}
+                    </Text>
+                  </SectionMessage>
+                )}
+              </Box>
+              <DynamicTable
+                caption="Scored hypotheses"
+                head={HYPOTHESIS_TABLE_HEAD}
+                rows={toHypothesisRows(hypotheses)}
+                isLoading={isEngineLoading}
+                emptyView={
+                  <>
+                    <Text>No hypotheses scored yet.</Text>
+                    <Text color="subtle">Click "Run Hypothesis Engine" above.</Text>
+                  </>
+                }
+              />
+            </Stack>
+          </TabPanel>
+
+          {/* Proposal Tab */}
+          <TabPanel>
+            <Stack space="space.200">
+              <Box>
+                <Strong>Remediation Proposal</Strong>
+                <Text>
+                  Builds a human-executed proposal from the top-ranked hypothesis. The app
+                  does not perform rollbacks or restarts; it records the decision in an
+                  audit log.
+                </Text>
+                <Inline space="space.200">
+                  <Button
+                    appearance="primary"
+                    onClick={handleGetProposal}
+                    isDisabled={isBusy}
+                  >
+                    Get Remediation Proposal
+                  </Button>
+                  {isProposalLoading && <Text>Building proposal…</Text>}
+                </Inline>
+              </Box>
+
+              {proposalRun && !proposalRun.proposal && (
+                <SectionMessage
+                  appearance="warning"
+                  title={
+                    proposalRun.needs_run
+                      ? 'Run the Hypothesis Engine first'
+                      : 'No proposal'
+                  }
+                >
+                  <Text>{proposalRun.reason || 'insufficient evidence'}</Text>
+                </SectionMessage>
+              )}
+
+              {proposalRun && proposalRun.proposal && (
+                <SectionMessage appearance="information" title="Remediation Proposal">
+                  <Stack space="space.100">
+                    <Inline space="space.300" alignBlock="center">
+                      <Text>
+                        Action: <Strong>{proposalRun.proposal.action || 'unknown'}</Strong>
+                      </Text>
+                      <Text>
+                        Target: <Strong>{proposalRun.proposal.target || 'unknown'}</Strong>
+                      </Text>
+                      <Text>
+                        Confidence:
+                        <ConfidenceLozenge
+                          confidence={
+                            proposalRun.top_hypothesis
+                              ? proposalRun.top_hypothesis.confidence
+                              : 0
+                          }
+                        />
+                      </Text>
+                    </Inline>
+                    <Inline space="space.300" alignBlock="center">
+                      <Text>
+                        Run source: <SourceBadge source={proposalRun.source} fallback={proposalRun.fallback_used} />
+                        {proposalRun.source === 'llm' && proposalRun.model && (
+                          <Text color="subtle">({proposalRun.model})</Text>
+                        )}
+                      </Text>
+                      {proposalRun.fallback_used && (
+                        <Text color="subtle">
+                          Fallback reason: {proposalRun.fallback_reason || 'unknown'}
+                        </Text>
+                      )}
+                    </Inline>
+                    {proposalRun.run_created_at && (
+                      <Text color="subtle">Run scored at: {proposalRun.run_created_at}</Text>
+                    )}
+                    <Text>
+                      {proposalRun.top_hypothesis
+                        ? proposalRun.top_hypothesis.summary
+                        : ''}
+                    </Text>
+                    <Text>Evidence cited:</Text>
+                    <DynamicTable
+                      caption="Proposal evidence"
+                      head={EVIDENCE_HEAD}
+                      rows={evidenceRows(
+                        proposalRun.top_hypothesis
+                          ? proposalRun.top_hypothesis.citations
+                          : [],
+                      )}
+                      emptyView="No evidence cited."
+                    />
+                    <Text>Blast radius (seeded demo data):</Text>
+                    <DynamicTable
+                      caption="Blast radius"
+                      head={BLAST_RADIUS_HEAD}
+                      rows={blastRadiusRows(proposalRun.proposal.blast_radius)}
+                      emptyView="No blast radius data for this target."
+                    />
+                    <Text>Human-executed instructions:</Text>
+                    <CodeBlock
+                      text={proposalRun.proposal.instructions || ''}
+                      language="text"
+                    />
+                    <Text>Text diff / rollback instructions:</Text>
+                    <CodeBlock text={proposalRun.proposal.diff || ''} language="text" />
+                    <Text>Note (optional):</Text>
+                    <TextArea
+                      name="decision-note"
+                      placeholder="Add a note for the audit log"
+                      value={decisionNote}
+                      onChange={(event) =>
+                        setDecisionNote(event && event.target ? event.target.value : '')
+                      }
+                      isDisabled={decision !== null || isDecisionLoading}
+                      minimumRows={3}
+                    />
+                    <Inline space="space.200">
+                      <Button
+                        appearance="primary"
+                        onClick={() => handleDecision('approve')}
+                        isDisabled={decision !== null || isDecisionLoading}
+                      >
+                        Approve
+                      </Button>
+                      <Button
+                        appearance="danger"
+                        onClick={() => handleDecision('reject')}
+                        isDisabled={decision !== null || isDecisionLoading}
+                      >
+                        Reject
+                      </Button>
+                    </Inline>
+                    {decision && <Text>{`Decision recorded: ${decision}`}</Text>}
+                  </Stack>
+                </SectionMessage>
+              )}
+            </Stack>
+          </TabPanel>
+
+          {/* Audit Tab */}
+          <TabPanel>
+            <Stack space="space.200">
+              <Box>
+                <Strong>Audit Log</Strong>
+                <Text color="subtle">
+                  Append-only record of all proposal decisions (approve/reject) with confidence,
+                  evidence, and notes.
+                </Text>
+              </Box>
+              <DynamicTable
+                caption="Audit log"
+                head={AUDIT_HEAD}
+                rows={auditRows(auditLog)}
+                isLoading={isDecisionLoading}
+                emptyView={
+                  <>
+                    <Text>No decisions recorded yet.</Text>
+                    <Text color="subtle">Approve or reject a proposal to create an audit entry.</Text>
+                  </>
+                }
+              />
+            </Stack>
+          </TabPanel>
+
+          {/* Postmortem Tab */}
+          <TabPanel>
+            <Stack space="space.200">
+              <Box>
+                <Strong>Postmortem</Strong>
+                <Text>
+                  Generates a Markdown postmortem from the stored scored run, the latest
+                  proposal, and the audit log. No model call is made. After generating,
+                  you can publish it to a Confluence space.
+                </Text>
+                <Inline space="space.200">
+                  <Button
+                    appearance="primary"
+                    onClick={handleGeneratePostmortem}
+                    isDisabled={isBusy}
+                  >
+                    Generate Postmortem
+                  </Button>
+                  {isPostmortemLoading && <Text>Generating postmortem…</Text>}
+                </Inline>
+              </Box>
+
+              {postmortem && postmortem.available && (
+                <Stack space="space.200">
+                  <CodeBlock text={postmortem.markdown} language="text" />
+                  <Inline space="space.200">
+                    <Button
+                      appearance="secondary"
+                      onClick={handleOpenPublishModal}
+                      isDisabled={isBusy}
+                    >
+                      Publish to Confluence
+                    </Button>
+                  </Inline>
+                </Stack>
+              )}
+
+              {postmortem && !postmortem.available && (
+                <SectionMessage appearance="warning" title="No postmortem available">
+                  <Text>{postmortem.reason || 'Run the Hypothesis Engine first.'}</Text>
+                </SectionMessage>
+              )}
+
+              {/* Publish to Confluence Modal */}
+              {showPublishModal && (
+                <SectionMessage appearance="information" title="Publish to Confluence">
+                  <Stack space="space.200">
+                    <Text>Enter the Confluence space key and page title.</Text>
+                    <TextField
+                      name="confluence-space-key"
+                      label="Space Key"
+                      placeholder="e.g., OPS, SRE, TEAM"
+                      value={confluenceSpaceKey}
+                      onChange={(e) => setConfluenceSpaceKey(e.target?.value || '')}
+                      isDisabled={isPublishLoading}
+                      required
+                    />
+                    <TextField
+                      name="confluence-page-title"
+                      label="Page Title"
+                      placeholder="Postmortem: 2026-01-15"
+                      value={confluencePageTitle}
+                      onChange={(e) => setConfluencePageTitle(e.target?.value || '')}
+                      isDisabled={isPublishLoading}
+                      required
+                    />
+                    <Inline space="space.200">
+                      <Button
+                        appearance="primary"
+                        onClick={handlePublishToConfluence}
+                        isDisabled={isPublishLoading || !confluenceSpaceKey.trim() || !confluencePageTitle.trim()}
+                      >
+                        {isPublishLoading ? 'Publishing…' : 'Create Page'}
+                      </Button>
+                      <Button
+                        appearance="link"
+                        onClick={handleClosePublishModal}
+                        isDisabled={isPublishLoading}
+                      >
+                        Cancel
+                      </Button>
+                    </Inline>
+                    {publishResult && publishResult.status === 'SUCCESS' && (
+                      <Text color="green">
+                        <strong>Published successfully!</strong> Page:{' '}
+                        <a href={publishResult.pageUrl} target="_blank" rel="noopener noreferrer">
+                          {publishResult.pageTitle}
+                        </a>
+                      </Text>
+                    )}
+                    {publishResult && publishResult.status === 'ERROR' && (
+                      <Text color="red">Error: {publishResult.message}</Text>
+                    )}
+                  </Stack>
+                </SectionMessage>
+              )}
+            </Stack>
+          </TabPanel>
+
+          {/* Benchmark Tab */}
+          <TabPanel>
+            <Stack space="space.200">
+              <Box>
+                <Strong>Benchmark</Strong>
+                <Text>
+                  Runs five synthetic scenarios authored by the developer and compares
+                  the predicted cause with the known ground truth. These are evaluation
+                  scenarios, not production incidents, and benchmark runs never write to
+                  the ledger, proposal store, or audit log. A scenario that falls back to
+                  the deterministic mock is shown as not evaluated and excluded from
+                  accuracy.
+                </Text>
+                <Inline space="space.200">
+                  <Button
+                    appearance="primary"
+                    onClick={handleRunBenchmark}
+                    isDisabled={isBusy}
+                  >
+                    Run Benchmark
+                  </Button>
+                  {isBenchmarkLoading && <Text>Running synthetic scenarios…</Text>}
+                </Inline>
+              </Box>
+
+              {benchmarkMetrics && (
+                <Stack space="space.100">
+                  <Box>
+                    <Strong>Summary Metrics</Strong>
+                    <Inline space="space.400" wrap>
+                      <Box>
+                        <Text weight="bold">Top-1 accuracy</Text>
+                        <Text>{formatAccuracy(benchmarkMetrics.top1_accuracy)} ({benchmarkMetrics.top1_correct_count}/{benchmarkMetrics.cause_scenario_count})</Text>
+                      </Box>
+                      <Box>
+                        <Text weight="bold">Top-3 accuracy</Text>
+                        <Text>{formatAccuracy(benchmarkMetrics.top3_accuracy)} ({benchmarkMetrics.top3_correct_count}/{benchmarkMetrics.cause_scenario_count})</Text>
+                      </Box>
+                      <Box>
+                        <Text weight="bold">Abstention correctness</Text>
+                        <Text>{formatAccuracy(benchmarkMetrics.abstention_correctness)} ({benchmarkMetrics.abstention_correct_count}/{benchmarkMetrics.abstain_scenario_count})</Text>
+                      </Box>
+                    </Inline>
+                    <Inline space="space.400" wrap>
+                      <Box>
+                        <Text weight="bold">Scenarios evaluated</Text>
+                        <Text>{benchmarkMetrics.evaluated_scenario_count}/{benchmarkMetrics.scenario_count}</Text>
+                      </Box>
+                      <Box>
+                        <Text weight="bold">Scenarios passed</Text>
+                        <Text>{benchmarkMetrics.passed_count}/{benchmarkMetrics.evaluated_scenario_count}</Text>
+                      </Box>
+                      <Box>
+                        <Text weight="bold">Benchmark runs</Text>
+                        <Text>{benchmarkTallies.runs}</Text>
+                      </Box>
+                    </Inline>
+                    {benchmarkMetrics.not_evaluated_count > 0 && (
+                      <Text color="subtle">
+                        Not evaluated (mock fallback): {benchmarkMetrics.not_evaluated_count}
+                      </Text>
+                    )}
+                    <Inline space="space.400" wrap>
+                      <Box>
+                        <Text weight="bold">Hallucinated citations blocked</Text>
+                        <Text>{benchmarkMetrics.hallucinated_citations_blocked}</Text>
+                      </Box>
+                      <Box>
+                        <Text weight="bold">Remediation citations blocked</Text>
+                        <Text>{benchmarkMetrics.remediation_citations_blocked}</Text>
+                      </Box>
+                    </Inline>
+                    <Text color="subtle">Label: {BENCHMARK_LABEL}.</Text>
+                  </Box>
+                </Stack>
+              )}
+
+              <DynamicTable
+                caption={`Benchmark results (${BENCHMARK_LABEL})`}
+                head={BENCHMARK_HEAD}
+                rows={benchmarkRows(benchmarkResults, benchmarkTallies)}
+                isLoading={isBenchmarkLoading}
+                emptyView={
+                  <>
+                    <Text>No benchmark results yet.</Text>
+                    <Text color="subtle">Click "Run Benchmark" above.</Text>
+                  </>
+                }
+              />
+            </Stack>
+          </TabPanel>
+        </Tabs>
+      </Stack>
     </>
   );
 };

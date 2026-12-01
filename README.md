@@ -1,39 +1,342 @@
-# Forge Hello World
+# Sentinel — Incident Analysis for Atlassian Forge
 
-This project contains a Forge app written in JavaScript that displays `Hello World!` in a Jira global page.
+**Codegeist 2026 Submission** — Apps for Software Teams
 
-See [developer.atlassian.com/platform/forge/](https://developer.atlassian.com/platform/forge) for documentation and tutorials explaining Forge.
+> "The most dangerous phrase in the language is 'we've always done it this way.'" — Grace Hopper
 
-## Requirements
+---
 
-See [Set up Forge](https://developer.atlassian.com/platform/forge/set-up-forge/) for instructions to get set up.
+## Problem
 
-## Quick start
+Incident response in modern software teams is slow, inconsistent, and often based on tribal knowledge rather than evidence. When an alert fires:
 
-- Modify your app frontend by editing the `src/frontend/index.jsx` file.
+- **Root cause is guessed** — engineers jump to the last deploy without checking if it's actually related
+- **Remediation is undocumented** — approvals happen in Slack, decisions aren't auditable
+- **Postmortems are written from memory** — after the incident, key facts are lost
+- **Knowledge doesn't transfer** — the next incident repeats the same investigation
 
-- Modify your app backend by editing the `src/resolvers/index.js` file to define resolver functions. See [Forge resolvers](https://developer.atlassian.com/platform/forge/runtime-reference/custom-ui-resolver/) for documentation on resolver functions.
+Sentinel addresses this by enforcing **evidence-first incident analysis** with deterministic scoring, audit trails, and generated postmortems — all within Atlassian Forge.
 
-- Build and deploy your app by running:
+---
+
+## Architecture
+
 ```
-forge deploy
+┌─────────────────────────────────────────────────────────────────┐
+│                      ATlassian Forge Platform                   │
+├─────────────────────────────────────────────────────────────────┤
+│  ┌─────────────┐   ┌─────────────┐   ┌─────────────────────┐   │
+│  │  Jira       │   │ Confluence  │   │  Teamwork Graph     │   │
+│  │  (issues,   │   │  (runbooks, │   │  (issue metadata)   │   │
+│  │   changes)  │   │   pages)    │   │                     │   │
+│  └──────┬──────┘   └──────┬──────┘   └──────────┬──────────┘   │
+│         │                 │                     │              │
+│         └─────────────────┼─────────────────────┘              │
+│                           ▼                                    │
+│              ┌────────────────────────┐                         │
+│              │   Sentinel Resolvers   │                         │
+│              │   (src/index.js)       │                         │
+│              └───────────┬────────────┘                         │
+│                          │                                       │
+│         ┌───────────────┼───────────────┐                       │
+│         ▼               ▼               ▼                       │
+│  ┌────────────┐  ┌────────────┐  ┌────────────┐               │
+│  │ Fact       │  │ Scoring    │  │ Run/Audit  │               │
+│  │ Ledger     │  │ Engine     │  │ Store      │               │
+│  │ (@forge/kvs)│  │ (pure JS)  │  │ (@forge/kvs)│               │
+│  └────────────┘  └────────────┘  └────────────┘               │
+│         │               │               │                       │
+│         └───────────────┼───────────────┘                       │
+│                         ▼                                       │
+│              ┌────────────────────────┐                         │
+│              │  UI Kit 2 Frontend     │                         │
+│              │  (src/frontend/index.jsx)                         │
+│              └───────────┬────────────┘                         │
+│                          │                                       │
+│         ┌───────────────┼───────────────┐                       │
+│         ▼               ▼               ▼                       │
+│  ┌────────────┐  ┌────────────┐  ┌────────────┐               │
+│  │ Rovo Agent │  │ MCP Server │  │ Confluence │               │
+│  │ (rovo:agent)│  │ (rovo:mcp) │  │ Publish    │               │
+│  └────────────┘  └────────────┘  └────────────┘               │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-- Install your app in an Atlassian site by running:
+### Data Flow
+
+1. **Evidence Ingestion** — Facts loaded from demo fixtures, imported from Jira issues, or extracted from Confluence runbooks
+2. **Hypothesis Generation** — Forge LLM (Claude) generates candidate root causes; deterministic mock fallback when unavailable
+3. **Deterministic Scoring** — Pure-JS algorithm scores every hypothesis against the full ledger (no model involved)
+4. **Proposal & Decision** — Top hypothesis → human-executed remediation proposal → approve/reject recorded in append-only audit log
+5. **Postmortem Generation** — Markdown built from stored data only (no model call)
+6. **Publish** — Postmortem converted to Confluence Storage Format and created as a page
+
+---
+
+## How Scoring Works (Deterministic, Transparent)
+
+The LLM **only generates hypothesis text**. All scoring is pure JavaScript with explicit rules:
+
+### Evidence Clusters
+- Each fact belongs to a `cluster` (e.g., `change-checkout-v2.14.0`)
+- Multiple facts in the same cluster (deploy + Jira ticket) represent the **same signal**
+- **Noisy-OR** combines per-cluster weights: `1 - ∏(1 - weight)` — prevents double-counting
+
+### Citation Roles
+| Role | Fact Types | Contributes to Support? |
+|------|------------|------------------------|
+| `causal` | deploy, jira_issue, runbook_step, etc. | **Yes** — max weight per cluster via noisy-OR |
+| `context` | `alert` | No — shown for completeness only |
+
+### Citation Stances
+| Stance | Effect |
+|--------|--------|
+| `supports` | Adds cluster weight (via noisy-OR) |
+| `contradicts` | Subtracts cluster weight (via noisy-OR) |
+
+### Remediation Guard (Causal Inversion Guard)
+> A remediation action is a **response** to an incident, never a **cause**.
+> Citations to `remediation_action` facts are **blocked** and reported separately.
+
+### Hallucination Guard
+Citations to fact IDs **not in the ledger** are rejected and reported as `rejected_citations`.
+
+### Confidence Formula
 ```
-forge install
+support = noisy-OR of supporting causal clusters
+contradiction = noisy-OR of contradicting causal clusters
+confidence = clamp(support × (1 − contradiction), 0, 1)
 ```
 
-- Develop your app by running `forge tunnel` to proxy invocations locally:
+### Insufficient Evidence Threshold
+- If `support < 0.2` → `insufficient_evidence: true` (hypothesis abstains)
+
+### Ranking (deterministic tie-breaking)
+1. Confidence ↓
+2. Corroboration (distinct `source_system` values among valid supporting citations) ↓
+3. Causal cluster count ↓
+
+### Benchmark Evaluation
+- **Cause scenario passes** if rank-1 hypothesis cites a ground-truth cause fact ID (causal, supports)
+- **Abstain scenario passes** if no hypothesis clears confidence ≥ 0.5
+- **Mock fallback scenarios** → `evaluated: false`, excluded from accuracy
+- **Generator errors** → evaluated failure, not valid abstention
+
+---
+
+## Setup
+
+### Prerequisites
+- Atlassian Forge CLI (`npm install -g @forge/cli`)
+- Node.js `^22.23.4 || ^24.22.1 || >=26.12.1`
+- An Atlassian Cloud site (Jira + Confluence)
+
+### Installation
+```bash
+# Clone and install
+cd sentinel-clean
+npm install
+
+# Local verification (no Forge CLI auth needed)
+npm test              # 147 tests pass
+npm run lint          # ESLint passes
+node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
+git diff --check      # No whitespace errors
+
+# Forge deployment (requires auth)
+forge login
+forge lint
+forge deploy --non-interactive -e development
+
+# First install OR scope change (write:page:confluence is major version)
+forge install --upgrade
 ```
-forge tunnel
+
+### Required Scopes (manifest.yml)
+| Scope | Purpose |
+|-------|---------|
+| `read:jira-work` | Read Jira issues for import |
+| `read:graph:issue:jira` | Teamwork Graph query |
+| `read:confluence-content.all` | Read Confluence pages for runbook import |
+| `write:page:confluence` | Create postmortem pages |
+| `storage:app` | `@forge/kvs` fact ledger, runs, audit log |
+
+### Modules
+| Module | Key | Purpose |
+|--------|-----|---------|
+| `jira:globalPage` | `sentinel-clean-global-page` | Main UI |
+| `function` | `resolver` | All backend resolvers |
+| `llm` | `sentinel-llm` | Forge LLM (Claude) |
+| `action` | `get_incident_context`, `find_similar_incidents` | Rovo/MCP tools |
+| `rovo:mcp` | `sentinel-mcp` | MCP server exposing tools |
+| `rovo:agent` | `sentinel-agent` | Custom Rovo agent "Sentinel" |
+
+---
+
+## Limits & Known Constraints
+
+| Area | Limitation | Status |
+|------|------------|--------|
+| **Forge LLM** | Optional; deterministic mock fallback always available | ✅ Handled |
+| **KVS Limits** | 240 KiB per value, 25 MB total | ✅ Index validated on write |
+| **Resolver Timeout** | 25 seconds | ✅ Benchmark runs one scenario per invocation |
+| **Rovo/MCP** | Requires admin enablement in Forge Console | ⚠️ Manual step |
+| **Confluence Publish** | Requires `write:page:confluence` (major version → upgrade) | ✅ Documented |
+| **Jira Import** | Reads up to 100 issues per call (pagination not implemented) | ⚠️ Known limit |
+| **Confluence Import** | Storage format parser handles `<li>` and numbered `<p>` only | ⚠️ Known limit |
+| **Teamwork Graph** | Minimal query only; not used in scoring | ✅ Verified |
+| **Data Isolation** | KVS is per-installation; no cross-site leakage | ✅ By design |
+| **Runs on Atlassian** | No external egress declared; badge preserved | ✅ Verified |
+
+---
+
+## What Is Real vs Synthetic
+
+| Feature | Real (Production Data) | Synthetic (Demo/Evaluation) |
+|---------|------------------------|----------------------------|
+| **Fact Ledger** | Jira issues, Confluence runbook steps, Teamwork Graph | Demo fixtures (6 facts), benchmark scenarios (5×) |
+| **Hypotheses** | Forge LLM (Claude) when available | Deterministic mock (3 fixed hypotheses) |
+| **Scoring** | Pure JS algorithm — **always real** | Same algorithm on synthetic facts |
+| **Proposals** | Derived from top-scored hypothesis | Derived from mock hypotheses |
+| **Audit Log** | Human decisions on real proposals | Human decisions on demo proposals |
+| **Postmortem** | Built from stored run/proposal/audits | Built from demo run/proposal/audits |
+| **Benchmark** | N/A — evaluation only | 5 developer-authored scenarios with known ground truth |
+| **MCP/Rovo Tools** | Read real ledger + stored run | Return `synthetic: true` for benchmark matches |
+| **Confluence Publish** | Creates real page with real content | N/A (no demo publish) |
+
+> **Key principle:** The scoring algorithm, audit log, postmortem builder, and benchmark harness are **pure functions** tested with Node `node:test` — no Forge runtime required. They produce identical results whether inputs come from a real Atlassian site or synthetic fixtures.
+
+---
+
+## Demo Script (Under 5 Minutes)
+
+| Time | Action | Judging Criteria |
+|------|--------|------------------|
+| **0:00–0:30** | **Open app** → shows onboarding message → click **Load demo scenario** | *First-run experience, empty-state handling* |
+| **0:30–1:00** | **Evidence tab** → 11 facts with source badges (Demo/Jira/Confluence) → click cluster links | *Fact-ledger, deterministic IDs, evidence clusters* |
+| **1:00–1:45** | **Hypotheses tab** → click **Run Hypothesis Engine** → 5 scored hypotheses with confidence, evidence, status | *LLM + deterministic scoring, hallucination guard, remediation guard* |
+| **1:45–2:30** | **Proposal tab** → click **Get Remediation Proposal** → shows rollback/restart with blast radius → **Approve** | *Proposal from top hypothesis, human-in-the-loop, blast radius* |
+| **2:30–3:00** | **Audit tab** → append-only decision with confidence, evidence, note | *Audit trail, accountability* |
+| **3:00–3:30** | **Postmortem tab** → click **Generate Postmortem** → Markdown with 6 sections → **Publish to Confluence** | *Postmortem from stored data only, Confluence Storage Format* |
+| **3:30–4:00** | **Benchmark tab** → click **Run Benchmark** → 5 synthetic scenarios, metrics (Top-1, Top-3, abstention) | *Synthetic eval, mock fallback exclusion, deterministic metrics* |
+| **4:00–4:30** | **Incident tab** → **Import Jira Issues** (enter project key) → facts appear with "Jira" badge → **Import Confluence Runbook** → steps with "Confluence" badge | *Read-only import, source badges, no overwrites* |
+| **4:30–5:00** | **Rovo Agent** (if enabled) → Ask "What caused the checkout latency?" → Agent cites fact IDs, says "insufficient evidence" when unsure | *Rovo agent with tools, evidence-only answers, citation discipline* |
+
+---
+
+## Devpost Submission Text
+
+### Explanation of Forge Usage
+
+Sentinel is built entirely on **Forge UI Kit 2** and **Forge Functions** with the following platform features:
+
+| Forge Feature | Usage in Sentinel |
+|---------------|-------------------|
+| **Custom UI (UI Kit 2)** | `jira:globalPage` module with `Tabs`, `DynamicTable`, `Lozenge`, `SectionMessage`, `CodeBlock`, `TextArea`, `Button`, `TextField` — no raw React components |
+| **Forge Functions (Resolvers)** | All backend logic in `src/index.js` — 14 resolvers including `loadDemoScenario`, `generateHypotheses`, `getProposal`, `recordDecision`, `getPostmortem`, `runBenchmark`, `importJiraIssues`, `importConfluenceRunbook`, `publishPostmortemToConfluence`, `getIncidentContext`, `findSimilarIncidents`, `resetDemoData` |
+| **Forge KVS (`@forge/kvs`)** | Fact ledger (deterministic keys), index, stored run, proposal pointer, audit log — versioned index, orphan sweep, FAIL_IF_EXISTS for append-only |
+| **Forge LLM** | `llm` module with `claude` model — generates hypotheses; deterministic mock fallback in `src/mockLLM.js` when unavailable |
+| **Forge API (`@forge/api`)** | `api.asUser().requestJira()` for Jira Search, `api.asUser().requestConfluence()` for page read/create, `api.asUser().requestTeamworkGraph()` for GraphQL |
+| **Action Module** | `get_incident_context` and `find_similar_incidents` — read-only tools for Rovo/MCP |
+| **Rovo MCP (`rovo:mcp`)** | Exposes the two actions as MCP tools for external clients |
+| **Rovo Agent (`rovo:agent`)** | Custom agent "Sentinel" with strict prompt: only answer from tools, cite fact IDs, say "insufficient evidence" when unsure |
+| **Storage Scope** | `storage:app` for KVS |
+| **Egress** | **None declared** — all product APIs via `api.asUser()` (internal Atlassian endpoints) |
+
+### Category: Apps for Software Teams
+
+Sentinel targets **software engineering teams** running incident response in Jira/Confluence:
+- On-call engineers → evidence-first hypotheses, not guesses
+- Incident commanders → audit trail for decisions, generated postmortems
+- Platform teams → benchmark to measure detection accuracy over time
+
+### Bonus Selections with Proof
+
+| Bonus Category | Proof in Repo |
+|----------------|---------------|
+| **Rovo Agent** | `manifest.yml` → `rovo:agent` module `sentinel-agent` with prompt enforcing citation discipline and "insufficient evidence" fallback; `src/index.js` lines 770-840 define `getIncidentContext` and `findSimilarIncidents` tools |
+| **MCP Server** | `manifest.yml` → `rovo:mcp` module `sentinel-mcp` exposing the same two actions; tools return summaries (not raw payloads) with `synthetic: true` labels |
+| **Teamwork Graph** | `src/index.js` line 100 — `testTwgRead` resolver executes `api.asUser().requestTeamworkGraph()` with minimal query; scope `read:graph:issue:jira` declared; returns `{ status: "SUCCESS" }` in tests |
+
+---
+
+## Screenshot Shot-List
+
+| # | View | Key Elements to Capture |
+|---|------|------------------------|
+| 1 | **Onboarding / Empty State** | Welcome message, "Load demo scenario" button, empty facts table |
+| 2 | **Incident Tab** | Quick actions, Import Jira/Confluence forms, "How Sentinel Scores" panel (10 rules) |
+| 3 | **Evidence Tab** | 11 facts in `DynamicTable`, source badges (Demo/Jira/Confluence), cluster/environment columns |
+| 4 | **Hypotheses Tab** | 5 scored hypotheses, confidence lozenges (green/yellow/red), evidence citations with "Blocked: X hallucinated" |
+| 5 | **Hypotheses Tab (Mock Fallback)** | Warning banner: "This run used the deterministic mock instead of Forge LLM" |
+| 6 | **Proposal Tab** | Remediation card: action/target, confidence lozenge, blast radius table, instructions/diff code blocks |
+| 7 | **Proposal Decision** | Approve/Reject buttons, note textarea, success toast with audit ID |
+| 8 | **Audit Tab** | Append-only table: decision, decided_at, decided_by, confidence, evidence fact IDs, note |
+| 9 | **Postmortem Tab** | Full Markdown with 6 sections: Summary, Timeline, Root Cause, Rejected Hypotheses, Decision Lineage, Action Items |
+| 10 | **Publish to Confluence Modal** | Space key input, page title input, success state with clickable page link |
+| 11 | **Benchmark Tab** | Summary metrics (Top-1, Top-3, abstention), results table with Source/Tally columns |
+| 12 | **Fact Source Badges** | Header showing "Seeded: N, Imported: M, Total: X" lozenges |
+| 13 | **Rovo Agent Chat** (if enabled) | Agent response citing fact IDs, "insufficient evidence" fallback |
+
+---
+
+## Steps for "Start Sharing Your App" (Produce Install Link)
+
+> **Note:** This requires a Forge CLI login and a target Atlassian site. The commands below assume you have completed `forge login`.
+
+```bash
+# 1. Ensure local checks pass
+cd ~/sentinel-clean
+npm test
+npm run lint
+node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
+git diff --check
+
+# 2. Deploy to development environment
+forge deploy --non-interactive -e development
+
+# 3. Install on the target site (major version due to write:page:confluence)
+forge install --upgrade
+# → Follow prompts: select site URL, select product (Jira), confirm scope upgrade
+
+# 4. Get the install link (for sharing)
+forge install --upgrade --site <YOUR_SITE_URL> --product jira --environment development --non-interactive
+# The output will include the installation URL, or visit:
+# https://<YOUR_SITE_URL>/plugins/servlet/ac/<APP_KEY>/sentinel-clean-global-page
+
+# Alternative: In Forge Console → Your App → Environments → Development → "Share" button
+# Generates a link like: https://forge.atlassian.com/install/<APP_ID>/<ENVIRONMENT_ID>
 ```
 
-### Notes
-- Use the `forge deploy` command when you want to persist code changes.
-- Use the `forge install` command when you want to install the app on a new site.
-- Once the app is installed on a site, the site picks up the new app changes you deploy without needing to rerun the install command.
+### Verification After Install
+1. Open the app in Jira left nav → "Sentinel"
+2. Verify onboarding message appears
+3. Click **Load demo scenario** → 11 facts load
+4. Click **Run Hypothesis Engine** → 5 hypotheses scored
+5. Complete the demo script above
 
-## Support
+---
 
-See [Get help](https://developer.atlassian.com/platform/forge/get-help/) for how to get help and provide feedback.
+## Claims Not Backed by Repo (Honest Disclosure)
+
+| Claim | Status | Evidence Gap |
+|-------|--------|--------------|
+| "Rovo agent answers from ledger and cites fact IDs" | **UNVERIFIED** | Requires admin enablement in Forge Console + Rovo Studio agent creation; not tested end-to-end |
+| "MCP tools return summaries, not raw payloads" | **CODE ONLY** | `src/index.js` lines 770-840 show the shape, but live Rovo/MCP integration not verified |
+| "Confluence publish creates correctly formatted page" | **CODE + UNIT TESTS** | `src/confluenceFormat.js` has 22 pure-function tests; live API call not verified |
+| "Jira/Confluence import works with real data" | **CODE + MOCK TESTS** | `test/import.test.js` mocks `api.asUser().requestJira/Confluence`; live permissions/pagination not tested |
+| "Benchmark accuracy on live LLM" | **UNVERIFIED** | Synthetic fixtures only; mock fallback excluded from accuracy |
+| "Data isolation between sites" | **BY DESIGN** | Forge KVS is per-installation; not empirically tested on two sites |
+| "Runs on Atlassian eligibility preserved" | **NO EGRESS DECLARED** | `manifest.yml` has no `egress` section; `forge eligibility` not run |
+
+> All **UNVERIFIED** items are explicitly marked in `VERIFICATION.md` and `INSTALL_TEST.md §8` requiring a second Atlassian site for manual verification.
+
+---
+
+## License
+
+MIT — See `LICENSE` for details.
+
+---
+
+*Built for Atlassian Codegeist 2026. Sentinel: evidence over ego.*

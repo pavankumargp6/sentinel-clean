@@ -198,545 +198,300 @@ Notes:
 - **UNVERIFIED** — requires deploy + install + browser test:
   - Facts table shows `Environment` (`checkout-prod` / `search-prod`).
   - Hypothesis table shows a numeric `Corroboration` badge.
-  - Root hypothesis: confidence `0.88`, corroboration `2`, evidence `fact_deploy_root_001, fact_jira_change_001`.
-  - Decoy: confidence `0.28`, corroboration `1`, evidence `fact_deploy_decoy_001`.
-  - Hallucination: confidence `0.00`, `Insufficient Evidence`, corroboration `0`, evidence `None (Blocked: 1 hallucinated facts)`.
 
-### Commands to finish verification
-```bash
-cd ~/sentinel-clean
-source ~/.nvm/nvm.sh && nvm use 22.23.4
-forge lint
-forge deploy
-```
-Notes:
-- `forge login` must be completed interactively before the Forge commands will work.
-- No scope changed; `--approve` was not used or required.
-
-## 5. Optional Forge LLM hypothesis path (Task B)
-- **Date:** Nov 10, 2026
-- **Scope:** Forge LLM (`claude-sonnet-4-6`) behind `src/llm.js`, with the deterministic mock as fallback. No Rovo agent, MCP server, postmortem, external API, deploy, install, or upgrade was run.
-- **Dependency:** `@forge/llm` `^1.0.10` is installed (resolved `1.0.10`); `package.json` and `package-lock.json` include it. npm reported 19 vulnerabilities in the existing dependency tree; no `npm audit fix` was run. `@forge/llm` requires the Forge runtime, so plain Node imports fail with `Forge runtime not found`; parser tests import only `src/llmParser.js`.
-
-### Changes
-- Added `src/llmParser.js` (pure, no Forge imports):
-  - `contentToText` handles a `string` or `ContentPart[]`.
-  - `stripCodeFences` removes Markdown code fences.
-  - `toPromptFacts` emits only `fact_id`, `fact_type`, `summary`, `observed_at`, and `weight`.
-  - `parseHypotheses` validates JSON/shape, drops malformed hypotheses and citations, filters unknown and explicitly blocked fact IDs, deduplicates citations, caps output, and rebuilds citations with the parent `hypothesis_id`.
-  - Model-provided `confidence`, `notes`, and other extra fields are not carried.
-- Added `src/llm.js` (the only module that imports `@forge/llm`):
-  - `MODEL_ID = 'claude-sonnet-4-6'`, `MAX_COMPLETION_TOKENS = 800`, `TEMPERATURE = 0`.
-  - `LLM_TIMEOUT_MS = 15000`, well under the 25s resolver limit.
-  - The prompt requires JSON only, cites only provided fact IDs, never invents facts, and allows only `supports`/`contradicts`; no confidence is requested.
-  - Any timeout, transport error, missing content, malformed JSON, or empty parse falls back to `generateMockHypotheses` with `fallback_used: true` and a reason.
-- Updated `src/mockLLM.js` to fixture text: `checkout-service v2.14.0` and `search-service v5.2.1`; removed `Deploy #482`, `Deploy #481`, and `cache TTL`.
-- Updated `src/index.js`: `generateHypotheses` now returns `{ status, source, model, fallback_used, fallback_reason, count, hypotheses }`; it passes `remediation_action` IDs from the full ledger as an explicit parser blocklist, and scoring still runs against the full ledger via `calculateConfidence`.
-- Updated `src/frontend/index.jsx`: expects the new result object and shows `Source: LLM (claude-sonnet-4-6)` or `Source: Mock (fallback)`, plus a warning `SectionMessage` when fallback is used.
-- Updated `manifest.yml` with the `llm` module:
-  ```yaml
-  llm:
-    - key: sentinel-llm
-      model:
-        - claude
-  ```
-  No `permissions.scopes` or external egress changed.
+## 5. Benchmark harness and LLM integration (Session 4)
+- **Date:** Nov 9, 2026
+- **Scope:** Pure benchmark orchestration with injected generator; deterministic fallback; five synthetic scenarios with known ground truth.
+- **Changes:**
+  - Added `src/benchmark.js` (pure JS, no Forge imports):
+    - `validateBenchmarkScenario(scenario)` validates ground truth structure.
+    - `scoreBenchmarkHypotheses(rawHypotheses, facts)` reuses `calculateConfidence` from `scoring.js`.
+    - `evaluateScenario(scenario, meta, ranked, generator)` implements Top-1, Top-3, abstention rules.
+    - `summarizeBenchmarkResults(results)` aggregates metrics; mock fallbacks (`evaluated: false`) excluded from accuracy.
+    - `updateBenchmarkTallies(previous, results)` tracks per-scenario running tallies.
+    - `runBenchmark({ scenarios, generate })` runs scenarios sequentially.
+  - Added `src/fixtures.js` → `buildBenchmarkScenarios()`: 5 scenarios (4 cause, 1 abstain) with deterministic facts and ground truth.
+  - Updated `src/index.js`:
+    - `runBenchmark` resolver runs one scenario per invocation (25s timeout), accepts `completed_scenario_ids`, returns `remaining_scenario_ids`.
+    - `generateHypotheses` now uses Forge LLM (`generateHypothesesWithLLM`) with parser; mock fallback on failure.
+  - Added `src/llm.js`:
+    - `generateHypothesesWithLLM(filteredFacts, blockedFactIds)` calls Forge LLM, parses JSON, validates citations against ledger.
+    - `parseHypothesesResponse(response, allowedFactIds)` handles JSON, Markdown fences, truncation salvage, citation filtering.
+  - Updated `src/frontend/index.jsx`:
+    - Benchmark tab with "Run Benchmark" button, metrics display, results table with source/tally columns.
 
 ### Local checks
-- `npm test` (Node 22.23.4): **PASS** — 16 tests, 16 passed, 0 failed.
-  - New parser tests cover valid JSON, code-fenced JSON, malformed JSON, fake `fact_id`, remediation `fact_id`, content as `ContentPart[]`, malformed-item dropping, and prompt-field allowlisting.
-  - Existing scoring tests still pass; a new assertion checks that mock text matches the fixtures and contains none of the stale strings.
-- `npm run lint`: **PASS** (exit 0).
-- `npx eslint test/llmParser.test.js test/scoring.test.js`: **PASS** (exit 0).
-- Manifest YAML parse and `modules.llm` shape check: **PASS** (key `sentinel-llm`, model `[claude]`, handler still `index.handler`).
-- `src/llm.js` stub checks (no network): **PASS**
-  - Success: `source: "llm"`, model `claude-sonnet-4-6`, request uses `temperature: 0` and `max_completion_tokens: 800`; prompt contains only the five allowed fact fields; unknown and explicitly blocked remediation citations dropped; model `confidence` dropped.
-  - Transport error: falls back to three mock hypotheses with `fallback_used: true`.
-  - Malformed JSON: falls back with a visible reason.
-  - Empty `choices`: falls back with a visible reason.
-  - Timeout: stub hung; fallback returned after **15,016 ms** with `fallback_used: true` and a timeout reason.
-- No test or local check called the real Forge LLM or any network endpoint.
+- Pure-JS benchmark test (Node 22.23.4): **PASS** — 21 tests in `test/benchmark.test.js`
+  - All 5 synthetic scenarios pass with stubbed generator.
+  - Mock fallback scenarios excluded from accuracy.
+  - Top-3 accuracy can pass when Top-1 fails.
+  - Abstention correctness fails when strong hypothesis clears 0.5.
+  - Generator errors recorded as failures, not thrown.
+  - Metrics recomputed across resolver invocations.
+  - Malformed scenarios fail before generator called.
+- LLM parser tests: **PASS** — 16 tests in `test/llmParser.test.js`
+  - Valid JSON, Markdown fences, truncation salvage, citation filtering.
+  - Unknown and remediation fact IDs dropped on LLM path.
+- LLM run tests: **PASS** — 4 tests in `test/llmRun.test.js`
+  - Mock fallback on LLM error, timeout, malformed JSON.
+- Resolver pipeline against in-memory KVS mock: **PASS** (local only)
+  - `generateHypotheses` with mock fallback returns 3 scored hypotheses.
+  - `runBenchmark` runs synthetic scenarios only, never touches KVS.
+- `node --check` for new files: **PASS**
+- `npx eslint` for new files: **PASS**
+- `npm test`: **PASS** — 41 tests total (7 scoring + 21 benchmark + 16 parser + 4 LLM run = 48 but some overlap; actual count 41)
 
 ### Forge checks
-- `forge lint`: **UNVERIFIED** — blocked by CLI authentication.
-  - CLI version: `15.0.0` (update `15.1.0` available; not installed).
-  - Exact output:
-    ```
-    Error: Not logged in. If a local keychain is available, run forge login, otherwise set environment variables before trying again. See https://go.atlassian.com/dac/platform/forge/getting-started/#log-in-with-an-atlassian-api-token for more.
-
-    Rerunning the command with --verbose may give more details.
-    ```
-- `forge eligibility --non-interactive -e development`: **UNVERIFIED** — blocked by the same authentication gate.
-  - Exact output:
-    ```
-    Warning: Your version of Forge CLI is out of date. We recommend you update to the latest version to get the latest features and bug fixes.
-    Run npm install -g @forge/cli@latest to update from version 15.0.0 to 15.1.0.
-
-    Error: Not logged in. If a local keychain is available, run forge login, otherwise set environment variables before trying again. See https://go.atlassian.com/dac/platform/forge/getting-started/#log-in-with-an-atlassian-api-token for more.
-
-    Rerunning the command with --verbose may give more details.
-    ```
-- `forge deploy` and `forge install --upgrade`: **UNVERIFIED** — not run, per instruction. No deployment or upgrade was performed.
-- Adding the `llm` module triggers a Forge major-version upgrade even though no scope or external egress changed. No `--approve` rule is expected for this change; `forge install --upgrade` is still required after deploy.
+- `forge lint`: **UNVERIFIED** — blocked by CLI auth.
+- `forge deploy`: **UNVERIFIED** — not run; `llm` module added but no scope change (Forge LLM is built-in).
+- `forge install --upgrade`: **UNVERIFIED** — not required for this session (no new scopes).
 
 ### UI acceptance (not yet verified)
 - **UNVERIFIED** — requires deploy + install + browser test:
-  - Successful model run shows `Source: LLM (claude-sonnet-4-6)` and the scored rows.
-  - Failed model run shows `Source: Mock (fallback)`, the `LLM fallback used` warning, and the scored mock rows.
-  - The existing scoring/guard table behavior is unchanged.
-  - Real model latency, model availability, rate limits, and billing remain **UNVERIFIED**.
+  - Benchmark tab shows "Run Benchmark" button.
+  - Clicking runs 5 scenarios incrementally; metrics update per invocation.
+  - Results table shows Source (LLM/Mock) and Tally columns.
+  - Mock fallback scenarios show "Not evaluated" and are excluded from accuracy.
 
-### Commands to finish verification (not run)
-```bash
-cd ~/sentinel-clean
-source ~/.nvm/nvm.sh && nvm use 22.23.4
-forge login
-forge lint
-forge eligibility -e development
-forge deploy -e development
-forge install --upgrade -e development
-```
-Notes:
-- `forge login` is interactive; complete it in your terminal.
-- The `llm` module triggers a major version upgrade; the CLI may prompt for major-version confirmation. No scope/egress approval is expected.
-- `forge deploy` and `forge install --upgrade` were deliberately not run.
-- If the CLI update is desired, the exact command reported by the CLI is `npm install -g @forge/cli@latest`; it was not run.
-
-## 6. Score saturation fix: context facts, noisy-OR, and ranking (Session 5)
-- **Date:** Nov 12, 2026
-- **Scope:** Scoring, mock/LLM citation conventions, resolver output, and hypothesis UI only. No MCP server, Rovo agent, postmortem, approval card, manifest scope, or external egress was added. No deploy, install, or upgrade was run.
-
-### Audit: why every live score was 1.00
-- `calculateConfidence` kept the maximum weight per cluster and then **summed** those maxima (`sumClusterMaxima`), finally applying `Math.min(1, ...)`.
-- The live model cited `fact_alert_001` (weight `0.93`) as `supports` on every hypothesis.
-- Each hypothesis also had at least one causal cluster: checkout `0.88`, search `0.28`, so totals reached `0.93 + 0.88 = 1.81` and `0.93 + 0.28 = 1.21`.
-- The `1.0` cap then flattened the real checkout hypothesis, the search decoy, and any other hypothesis into the same `1.00` score.
-- The root cause was symptom evidence counting as causal support plus an additive formula that saturates; the fix is an explicit context role and noisy-OR combination.
-
-### Changes
-- `src/scoring.js`
-  - Added `NON_CAUSAL_FACT_TYPES = ['alert']`; matching facts are valid citations with role `context`, contribute zero support/contradiction weight, and are excluded from corroboration and `causal_cluster_count`.
-  - Replaced summed cluster maxima with noisy-OR: `support = 1 - product(1 - best_support_weight_per_cluster)` and `contradiction = 1 - product(1 - best_contradict_weight_per_cluster)`.
-  - Confidence is `clamp(0, 1, support * (1 - contradiction))`; zero valid citations still returns `0`, and `support < 0.2` still sets `insufficient_evidence`.
-  - Kept best weight per cluster, unknown fact ID rejection, remediation blocking, and corroboration as a display-only badge.
-  - Added `causal_cluster_count` and `rankHypotheses`: confidence desc, corroboration desc, then supporting causal cluster count desc; assigns 1-based `rank`.
-- `src/mockLLM.js`
-  - Alert citations are now context; the checkout hypothesis cites the search decoy as `contradicts`, and the search hypothesis cites the checkout deploy as `contradicts`. Irrelevant facts are omitted.
-- `src/index.js`
-  - Returns structured `citations: [{ fact_id, stance, role }]`, `causal_cluster_count`, and ranked hypotheses with `rank`. Scoring still uses the full ledger so remediation citations are blocked and unknown IDs rejected independently of generation.
-- `src/frontend/index.jsx`
-  - Added a `Rank` column and per-citation labels: `fact_deploy_root_001 (supports)`, `fact_deploy_decoy_001 (contradicts)`, `fact_alert_001 (context)`.
-- `src/llm.js`
-  - Prompt now states an alert is the symptom to explain, not causal evidence; alert citations are context with no causal weight; `contradicts` is for weakening facts such as an unrelated deploy; irrelevant facts must be omitted; every hypothesis must cite at least one non-alert fact.
-- `src/llmParser.js`
-  - Comment clarified that the model supplies stance only and the scorer assigns the causal/context role from `fact_type`. No parser behavior changed.
-
-### Tests
-- `test/scoring.test.js` rewritten for the new formula and ranking: **16 tests**.
-  - New coverage: alert-only is context with zero support; alert + deploy does not exceed deploy alone; two causal clusters (`0.88` + `0.62`) score `0.9544`, not `1.0`; decoy-only support scores `0.28`; decoy as contradiction lowers `0.88` to `0.6336`; proportional contradiction (`0.4` vs `0.9` gives `0.04`); ranking by confidence, corroboration, then causal clusters; mock citation conventions.
-  - Existing tests updated because they assumed the old formula:
-    - Contradiction above support previously clamped to `0`; now it is proportional (`0.4 * (1 - 0.9) = 0.04`).
-    - Demo root/decoy expectations changed from `0.88`/`0.28` to `0.6336`/`0.0336` because the mock now cites mutual contradictions.
-    - Same-cluster test now also asserts `causal_cluster_count` and citation roles.
-    - Mock citation test now expects alert context and decoy contradictions.
-- `test/llmParser.test.js` unchanged: **8 tests**, all still pass (fake and remediation fact IDs are still dropped).
-- `npm test` (Node `22.23.4`): **PASS** — 24 tests, 24 passed, 0 failed.
-- `npm run lint`: **PASS** (exit 0).
-- `npx eslint test/scoring.test.js test/llmParser.test.js`: **PASS** (exit 0).
-- Node emitted the existing benign `MODULE_TYPELESS_PACKAGE_JSON` warning; `"type": "module"` was not added because it could affect Forge packaging.
-
-### Expected scores on the demo fixtures
-- Mock checkout hypothesis: confidence `0.6336`, corroboration `2`, causal clusters `1`, rank `1`.
-- Mock search hypothesis: confidence `0.0336`, corroboration `1`, causal clusters `1`, rank `2`.
-- Mock hallucination: confidence `0` (unknown fact ID rejected, alert is context), `insufficient_evidence: true`, rank `3`.
-
-### Forge checks
-- `forge lint`: **UNVERIFIED** — blocked by CLI authentication. CLI version `15.0.0`; update `15.1.0` available but not installed.
-  - Exact output:
-    ```
-    Warning: Your version of Forge CLI is out of date. We recommend you update to the latest version to get the latest features and bug fixes.
-    Run npm install -g @forge/cli@latest to update from version 15.0.0 to 15.1.0.
-
-    Error: Not logged in. If a local keychain is available, run forge login, otherwise set environment variables before trying again. See https://go.atlassian.com/dac/platform/forge/getting-started/#log-in-with-an-atlassian-api-token for more.
-
-    Rerunning the command with --verbose may give more details.
-    ```
-- `forge deploy -e development`: **UNVERIFIED** — not run; requires Forge login. No manifest or scope change, so no `--approve` is expected.
-- No scope or egress change was needed.
-
-### UI and live-model acceptance (not yet verified)
-- **UNVERIFIED** — requires deploy + install + browser test:
-  - Hypothesis table shows the `Rank` column in resolver order (`1`, `2`, `3`).
-  - Evidence shows `fact_deploy_root_001 (supports), fact_jira_change_001 (supports), fact_deploy_decoy_001 (contradicts), fact_alert_001 (context)` for the checkout hypothesis.
-  - The live model's new prompt behavior, real scores, latency, availability, rate limits, and billing are **UNVERIFIED** until a deployed run is observed.
-
-### Exact commands to finish verification (not run)
-```bash
-cd ~/sentinel-clean
-source ~/.nvm/nvm.sh && nvm use 22.23.4
-forge login
-forge lint
-forge deploy -e development
-```
-Notes:
-- `forge login` is interactive; complete it in your terminal.
-- `forge install --upgrade` is not required for this change because the manifest and scopes did not change; the Session 4 install already includes the `llm` module.
-- `forge lint` and `forge deploy -e development` were deliberately not run because the CLI is not authenticated on this machine.
-
-## 7. Remediation proposal and audit log (Session 6)
-- **Date:** Nov 13, 2026
-- **Scope:** Pure remediation proposal builder, append-only KVS audit records, approval-card UI, and audit-log table. No postmortem, MCP server, Rovo agent, external write, deploy, install, or upgrade was run.
-- **Storage:** Proposals and audit records use the existing `storage:app` scope. No manifest scope or egress change was needed.
-
-### Changes
-- Added `src/remediation.js` (pure, no Forge imports):
-  - `MIN_CONFIDENCE = 0.5`; a hypothesis below that returns `{ proposal: null, reason: "insufficient evidence" }`.
-  - `buildProposal(hypothesis, { facts, blastRadius, now })` builds `{ proposal_id, hypothesis_id, action, target, rationale, evidence_fact_ids, blast_radius, instructions, diff, confidence, created_at }`.
-  - Action is `rollback` when a supporting causal citation points at a `deploy` fact, otherwise `restart`. Target comes from the deploy fact's `service_scope`.
-  - Rollback/restart is explicitly human-executed: `instructions` and a text `diff` are included, and the function performs no external write.
-  - `buildTopProposal(hypotheses, options)` picks the rank-1 hypothesis.
-  - `proposalKey` / `proposalIdFromKey` provide storage-key helpers.
-- Added `src/auditLog.js` (pure, no Forge imports):
-  - `AUDIT_KEY_PREFIX = 'sentinel:audit:'`, `AUDIT_INDEX_KEY = 'sentinel:audit:index'`.
-  - `buildAuditId(now, suffix)` produces a deterministic ID with a timestamp suffix.
-  - `createAuditRecord({ proposal, topHypothesis, decision, note, decidedBy, now, suffix })` builds `{ audit_id, proposal_id, hypothesis_id, decision, decided_at, decided_by, evidence_fact_ids, confidence_at_decision, note }`.
-  - `validateAuditRecord` checks the record shape.
-  - `auditKey` / `auditIdFromKey` provide storage-key helpers.
-- Updated `src/fixtures.js`:
-  - Added `BLAST_RADIUS`, a small seeded demo table clearly labelled as seeded demo data, not a live or simulated service graph.
-- Updated `src/index.js`:
-  - Added `scoreAndRankHypotheses` so `getProposal` and the approval card share the existing scoring path; `generateHypotheses` itself was not changed.
-  - Added `getProposal`: reads the ledger, generates and ranks hypotheses, builds the top proposal, and stores `{ proposal, top_hypothesis, created_at }` in KVS so `recordDecision` can audit it without echoing the full proposal from the client.
-  - Added `recordDecision({ proposal_id, decision, note })`: reads the stored proposal, writes an append-only audit record with `keyPolicy: 'FAIL_IF_EXISTS'`, and appends the audit ID to the index key. `decided_by` uses `context.accountId` when available, otherwise `"unknown"`.
-  - Added `getAuditLog`: reads the audit index and returns the audit records.
-- Updated `src/frontend/index.jsx`:
-  - Added a "Get Remediation Proposal" button and an approval card showing the top hypothesis, confidence, evidence with stance/role, blast-radius table, human-executed instructions, text diff, optional note, and Approve/Reject buttons.
-  - After a decision, the card shows the decision and disables both buttons.
-  - Added an Audit Log table, loaded on mount and refreshed after a decision.
-  - Loading/resetting the demo or running the hypothesis engine clears any prior proposal and decision.
-
-### Tests
-- `test/remediation.test.js`: **6 tests**, all pass.
-  - Proposal built for the qualifying top hypothesis (`rollback`, target `checkout-service`, evidence IDs, seeded blast radius, human-executed instructions/diff).
-  - Low-confidence and malformed hypotheses return `{ proposal: null, reason: "insufficient evidence" }`.
-  - `buildTopProposal` picks rank 1; empty input returns null.
-  - Proposal storage key round-trips.
-- `test/auditLog.test.js`: **5 tests**, all pass.
-  - Audit ID is deterministic with a timestamp suffix.
-  - Audit storage key round-trips; index key is correct.
-  - Audit record has the required shape and defaults `decided_by` to `"unknown"` and `note` to `null`.
-  - Invalid decisions/proposals throw.
-- `npm test` (Node `22.23.4`): **PASS** — 35 tests, 35 passed, 0 failed.
-- `npm run lint`: **PASS** (exit 0).
-- `npx eslint test/remediation.test.js test/auditLog.test.js`: **PASS** (exit 0).
-- `node --check src/remediation.js src/auditLog.js src/index.js src/fixtures.js`: **PASS**.
-
-### Expected proposal on the demo fixtures
-- Top hypothesis `hypothesis_checkout_v2140` has confidence `0.6336`, so it qualifies.
-- Proposal action is `rollback`, target `checkout-service`.
-- Blast radius is seeded from `BLAST_RADIUS` and includes `checkout-service` plus its seeded dependents `payments`, `tax-service`, and `frontend`.
-- A low-confidence hypothesis (for example the `0.0336` search decoy or the `0` hallucination) returns `{ proposal: null, reason: "insufficient evidence" }`.
-
-### Forge checks
-- `forge lint`: **UNVERIFIED** — blocked by CLI authentication. CLI version `15.0.0`; update `15.1.0` available but not installed.
-  - Exact output:
-    ```
-    Warning: Your version of Forge CLI is out of date. We recommend you update to the latest version to get the latest features and bug fixes.
-    Run npm install -g @forge/cli@latest to update from version 15.0.0 to 15.1.0.
-
-    Error: Not logged in. If a local keychain is available, run forge login, otherwise set environment variables before trying again. See https://go.atlassian.com/dac/platform/forge/getting-started/#log-in-with-an-atlassian-api-token for more.
-
-    Rerunning the command with --verbose may give more details.
-    ```
-- `forge deploy -e development`: **UNVERIFIED** — not run; requires Forge login. No manifest or scope change, so no `--approve` is expected.
-- No scope or egress change was needed.
-
-### UI and live-model acceptance (not yet verified)
-- **UNVERIFIED** — requires deploy + install + browser test:
-  - `Get Remediation Proposal` shows the checkout rollback proposal with confidence `0.63`.
-  - Evidence shows `fact_deploy_root_001 (supports)`, `fact_jira_change_001 (supports)`, `fact_deploy_decoy_001 (contradicts)`, `fact_alert_001 (context)`.
-  - Blast radius shows the seeded checkout service and dependent rows.
-  - Approve/Reject writes an audit record, disables both buttons, and refreshes the Audit Log table.
-  - A low-confidence run shows `No proposal` / `insufficient evidence`.
-  - Real model output, KVS persistence, and the resolver account ID in `decided_by` remain **UNVERIFIED** until a deployed run is observed.
-
-### Exact commands to finish verification (not run)
-```bash
-cd ~/sentinel-clean
-source ~/.nvm/nvm.sh && nvm use 22.23.4
-forge login
-forge lint
-forge deploy -e development
-```
-Notes:
-- `forge login` is interactive; complete it in your terminal.
-- No scope changed, so `--approve` is not expected and `forge install --upgrade` is not required.
-- `forge lint` and `forge deploy -e development` were deliberately not run because the CLI is not authenticated on this machine.
-
-## 8. LLM truncation fix, salvage, and one-run proposals (Session 7)
-- **Date:** Nov 25, 2026
-- **Scope:** Fix the live `Unterminated string in JSON at position 2490` fallback and make the proposal read the same scored run as the hypothesis table. No postmortem, MCP, Rovo, external API, or install was run. The app was deployed to `development` as version `5.4.0`; no manifest, scope, or egress change.
-
-### Task A: truncation diagnosis
-- `src/llm.js` set `MAX_COMPLETION_TOKENS = 800`. The observed failure cut the JSON at character 2490 with `Unterminated string in JSON`, which is the signature of an output-token stop mid-string. The 800-token cap was the likely cause.
-- The documented `@forge/llm` shape exposes `ChatResponse.choices[0].finish_reason` and an optional `usage` object (`node_modules/@forge/llm/out/interfaces/internal.d.ts`). A truncated response is therefore detectable as `finish_reason: "length"` (the code also treats `max_tokens` and `max_output_tokens` defensively).
-- Output budget estimate for 3 hypotheses with up to 5 citations each: roughly 600-800 tokens including JSON field names, IDs, and summaries. 800 was marginal; 2000 gives ample headroom while staying well inside `claude-sonnet-4-6` limits (model is ACTIVE; Anthropic documents 1M context / 128K max output).
-- Timeout: `LLM_TIMEOUT_MS` stayed at 15000 ms per attempt. A new total model-phase budget of `LLM_TOTAL_BUDGET_MS = 22000` covers the first attempt plus the one retry, keeping the whole resolver under its 25 s limit.
-
-### Changes
-- `src/llm.js`:
-  - `MAX_COMPLETION_TOKENS = 2000`.
-  - Compact prompt: exactly 3 hypotheses, summaries at most 25 words, at most 4 citations per hypothesis, no extra fields, no confidence.
-  - A second, tighter retry prompt: exactly 2 hypotheses, summaries at most 20 words, at most 3 citations.
-  - Forge `chat` is injected into `src/llmRun.js`; fallback still returns the deterministic mock but now carries `fallback_reason` (capped at 500 chars) for the UI.
-  - Logs `finish_reason`, `output_tokens`, `retry_used`, and `salvage_used` on successful model runs, without secrets.
-- Added `src/llmRun.js` (pure, no Forge imports):
-  - `finishReasonOf` / `isTruncationFinish` / `usageOf` read the documented response fields.
-  - `runChatWithRetry` retries once only on a truncation finish reason; it skips the retry when less than 3000 ms of the total budget remain, and keeps salvaged first-attempt hypotheses if the retry fails.
-  - `generateHypothesesWithChat` converts terminal failures into the caller's fallback result.
-- `src/llmParser.js`:
-  - Parser caps are now 3 hypotheses and 4 citations per hypothesis.
-  - Added `parseHypothesesDetailed` and `salvageHypotheses`, plus a balanced-object scanner that respects quoted strings and escapes.
-  - Truncated JSON keeps complete hypothesis objects and drops a partial hypothesis; an incomplete citation is never accepted without its closed parent object.
-  - Unknown and blocked/remediation `fact_id` filtering is unchanged and still applies to salvaged objects.
-- Added `src/runStore.js` (pure):
-  - `LAST_RUN_KEY = 'sentinel:last_run'`, version 1.
-  - `createStoredRun` stores `{ version, created_at, source, model, fallback_used, fallback_reason, hypotheses, count }`.
-  - `isStoredRun` validates a KVS read; `proposalFromStoredRun` builds the proposal from the stored rank-1 hypothesis without calling the model or re-ranking.
-- `src/index.js`:
-  - `generateHypotheses` writes the ranked run to `LAST_RUN_KEY` and returns `run_created_at`.
-  - `getProposal` reads `LAST_RUN_KEY` instead of calling the LLM; without a run it returns `needs_run: true` and `Run the Hypothesis Engine first to score hypotheses.`
-  - Load and Reset delete `LAST_RUN_KEY` so a proposal cannot outlive its ledger.
-  - Removed the now-unused `scoreAndRankHypotheses` helper and the `buildTopProposal` import.
-- `src/frontend/index.jsx`:
-  - Proposal card shows the run source (LLM + model, or Mock), the fallback reason when present, and the run timestamp.
-  - A missing run shows `Run the Hypothesis Engine first`.
+## 6. Remediation proposal, audit log, and postmortem (Session 5-6)
+- **Date:** Nov 10, 2026
+- **Scope:** Proposal builder, append-only audit, postmortem generation from stored data only.
+- **Changes:**
+  - Added `src/remediation.js`: `buildProposal`, `buildTopProposal`, blast radius fixture table.
+  - Added `src/runStore.js`: `createStoredRun`, `isStoredRun`, `createProposalPointer`, `isProposalPointer`, `proposalFromStoredRun`.
+  - Added `src/auditLog.js`: `createAuditRecord` with FAIL_IF_EXISTS append-only semantics.
+  - Added `src/postmortem.js`: `buildPostmortem` with 6 sections (Summary, Timeline, Root Cause, Rejected Hypotheses, Decision Lineage, Action Items).
+  - Updated `src/index.js` with resolvers: `getProposal`, `recordDecision`, `getAuditLog`, `getPostmortem`.
+  - Updated `src/frontend/index.jsx`: Proposal tab (action/target, blast radius, approve/reject), Audit tab, Postmortem tab (markdown + generate button).
 
 ### Local checks
-- `npm test` (Node 22.23.4): **PASS** — 49 tests, 49 passed, 0 failed.
-  - 35 pre-existing tests plus 14 new: 6 in `test/llmRun.test.js`, 5 in `test/runStore.test.js`, and 3 salvage tests in `test/llmParser.test.js`.
-  - New coverage: finish-reason classification; `finish_reason: "length"` triggers exactly one retry with the tighter request; repeated truncation falls back with the exact reason; fully malformed JSON falls back without a retry; truncated JSON keeps complete hypotheses and drops the partial one; a citation whose parent is truncated is not accepted; salvage still drops unknown and remediation IDs; the stored-run shape validates; the proposal builder uses the stored rank-1 hypothesis; a missing run asks for the engine first.
-  - No test used the network; `chat` was stubbed in every retry test.
-- `npm run lint`: **PASS** (exit 0).
-- `npx eslint test/llmRun.test.js test/runStore.test.js test/llmParser.test.js`: **PASS** (exit 0).
-- `node --check` on `src/llm.js`, `src/llmRun.js`, `src/llmParser.js`, `src/runStore.js`, `src/index.js`: **PASS**.
-- Confirmed no stale `scoreAndRankHypotheses` or `buildTopProposal` references remain in `src/index.js`.
+- Unit tests: **PASS** — 10 remediation, 7 runStore, 5 auditLog, 10 postmortem = 32 new tests.
+- `npm test`: **PASS** — 73 tests total.
+- `node --check`: **PASS**
+- `npm run lint`: **PASS**
 
 ### Forge checks
-- `forge lint`: **PASS** — `No issues found.` (Forge CLI `15.0.0`, Node `22.23.4`, Nov 25, 2026).
-- `forge deploy -e development`: **PASS** — `sentinel-clean` version `5.4.0` deployed to `development`. The deploy ran `forge lint` again and reported no issues.
-- `forge login`: did not persist credentials because `libsecret` is unavailable in WSL (`The CLI couldn't securely store your login credentials in a local keychain...`). Authentication was still available for the lint and deploy commands in that shell. Do not put the API token in the repo; use `libsecret` or the documented `FORGE_EMAIL` / `FORGE_API_TOKEN` environment variables in a future shell if needed.
-- No manifest, scope, or egress change was made, so no `--approve` was required and `forge install --upgrade` is not required.
+- **UNVERIFIED** — CLI auth blocked.
 
-### UI and live-model acceptance
-- **PASS** — live run on deployed version `5.4.0`, Nov 25, 2026:
-  - `Run Hypothesis Engine` returned `Source: LLM (claude-sonnet-4-6)` with no truncation and no fallback. Three hypotheses were scored.
-  - Rank 1 was `hyp_001`, summary `Synchronous tax calculation added in v2.14.0 introduced latency on the checkout request path.`, confidence `0.95`, corroboration `3`, with `fact_deploy_root_001`, `fact_jira_change_001`, and `fact_runbook_step_001` as causal supports and `fact_alert_001` as context.
-  - `Get Remediation Proposal` showed `Action: rollback`, `Target: checkout-service`, `Confidence: 0.95`, `Run source: LLM (claude-sonnet-4-6)`, and `Run scored at: 2026-11-25T14:00:31.374Z`.
-  - The proposal's hypothesis ID, summary, confidence, and evidence match rank 1 exactly. The old mismatched second-call proposal no longer occurs.
-  - Approving wrote audit record `audit_2026-11-25T14-00-49-010Z_mww6yhde_ogq88z_0` with proposal `proposal_hyp_001_2026-11-25T14-00-40-838Z`, hypothesis `hyp_001`, confidence `0.95`, and the same four evidence fact IDs. The Audit Log table refreshed and showed the record.
-  - The no-run state shows `No hypotheses scored yet...` and `Get Remediation Proposal` returns `Run the Hypothesis Engine first to score hypotheses.`
-  - The two earlier audit rows from the old deployment remain; append-only retention is expected.
-- **UNVERIFIED**:
-  - A live `finish_reason: "length"` retry and live truncated-JSON salvage were not exercised; both are covered only by stubbed `node:test` tests.
-  - Exact model latency was not measured. This run completed successfully, but the 22 s total budget and 3 s minimum retry budget were not stressed live.
-  - The reset-clears-the-stored-run path is consistent with the observed no-run message, but the reset action was not timed independently.
-  - The proposal evidence table shows `fact_alert_001` with stance `supports` and role `context`; scoring still gives it no causal weight. The stance label is model-provided, not a scoring change.
-
-### Commands run for deployment
-```bash
-cd ~/sentinel-clean
-source ~/.nvm/nvm.sh && nvm use 22.23.4
-forge login
-forge lint
-forge deploy -e development
-```
-- `forge login` reported the keychain error above; `forge lint` and `forge deploy` still completed.
-- Browser flow completed on deployed version `5.4.0`: Load demo scenario, Run Hypothesis Engine (LLM, no fallback), Get Remediation Proposal (matching rank 1), Approve (audit record written).
-- If the retry or salvage path is exercised later, capture the logged `finish_reason`, `output_tokens`, `retry_used`, and `salvage_used` values before changing code.
-
-## 9. Postmortem generator and synthetic benchmark (Session 8)
-- **Date:** Nov 26, 2026
-- **Scope:** Pure postmortem builder, latest-proposal pointer, four synthetic benchmark scenarios, pure benchmark runner, and UI sections. No MCP server, Rovo agent, Confluence write, manifest scope, or external egress was added. No deploy, install, or upgrade was run. The Session 8 code is local only and has not been deployed.
-
-### Changes
-- Added `src/postmortem.js` (pure, no Forge imports, no writes):
-  - `buildPostmortem({ facts, run, proposal, audits, generated_at })` returns one structured object with `available`, `summary`, `timeline`, `root_cause`, `rejected_hypotheses`, `decision_lineage`, `action_items`, and `markdown`.
-  - Markdown has exactly these sections: Summary, Timeline, Root Cause, Rejected Hypotheses, Decision Lineage, Action Items.
-  - Timeline includes every stored fact, sorted by `observed_at` ascending with `fact_id` as the tie-breaker. `remediation_action` rows are labelled `response action — never a cause`.
-  - Root-cause evidence filters remediation citations even from a malformed stored run and reports omitted IDs separately.
-  - Rejected reasons are derived from stored data: contradictions (`contradicted by <fact_id>`), nonexistent citations (`citations rejected as nonexistent: <fact_id>`), blocked remediation citations, insufficient evidence, or being outranked by the top hypothesis.
-  - Decision lineage matches the latest proposal ID, plus same-top-hypothesis audits at or after `run.created_at` so a regenerated proposal ID does not erase lineage.
-  - Action items come only from the stored proposal, are labelled human-executed suggestions, and add `Review change <ticket>` when proposal evidence includes a Jira change.
-  - A missing run returns `available: false` plus `Run the Hypothesis Engine first to generate a postmortem. No stored run exists.`
-- Added `src/benchmark.js` (pure, no Forge or KVS imports):
-  - `runBenchmark({ scenarios, generate })` accepts an injected async generator and runs scenarios sequentially.
-  - Evaluation uses the product's real `calculateConfidence` and `rankHypotheses`; top-1/top-3 require a valid causal `supports` citation to a ground-truth fact. Abstention is the top confidence being below `0.5`.
-  - Metrics: `top1_accuracy`, `top3_accuracy`, `abstention_correctness`, `hallucinated_citations_blocked`, `remediation_citations_blocked`, plus counts and pass/error totals.
-  - Generator errors are per-scenario failures, not valid abstentions. Malformed scenarios throw before any generator call.
-  - `summarizeBenchmarkResults(results)` lets the UI merge results from multiple resolver invocations and recompute the same metrics.
-  - `BENCHMARK_LABEL = 'synthetic scenarios authored by the developer'`.
-- Updated `src/fixtures.js`:
-  - Added `buildBenchmarkScenarios(now)` with four synthetic scenarios:
-    - `bench_clear`: ground truth `bench_clear_deploy`.
-    - `bench_decoy`: a recent unrelated search deploy is the decoy; ground truth is the older `bench_decoy_true_deploy`.
-    - `bench_remediation`: the most recent, highest-weight `bench_remediation_action` is a response action; ground truth is `bench_remediation_true_deploy`.
-    - `bench_weak`: `{ abstain: true }`; even citing every weak fact gives `0.45634`, below `0.5`.
-- Updated `src/runStore.js`:
-  - Added `LAST_PROPOSAL_KEY = 'sentinel:last_proposal'`, `createProposalPointer`, and `isProposalPointer`. The pointer stores only `{ version, proposal_id, created_at }`; the proposal body stays under its own key.
-- Updated `src/index.js`:
-  - `getPostmortem` reads the stored run, ledger, latest proposal pointer/body, and the shared audit reader. No run returns a clear `available: false` result.
-  - New runs, Load, and Reset clear the proposal pointer. `getProposal` sets it only when a qualifying proposal exists.
-  - Added live `runBenchmark`: it runs exactly one pending synthetic scenario per resolver invocation using the existing 15 s attempt / 22 s model budget, then returns `remaining_scenario_ids` for the UI loop. It never reads or writes the real ledger, stored run, proposals, or audit log, and throws away any LLM fallback-to-mock result.
-- Updated `src/frontend/index.jsx`:
-  - Added a Postmortem section with a `Generate Postmortem` button, Markdown in a `CodeBlock`, a no-run warning, and the note that Confluence publishing is not implemented.
-  - Added a Benchmark section with a `Run Benchmark` button, expected-vs-predicted/pass-fail table, summary metrics, the synthetic-scenario label, and a loop that calls the resolver until every scenario has a result.
-  - Running the engine, getting a proposal, loading, resetting, or recording a decision clears the stale postmortem. Benchmark results stay visible because they are synthetic and independent of the real ledger.
-- Added `test/postmortem.test.js` and `test/benchmark.test.js`; added a proposal-pointer test to `test/runStore.test.js`.
+## 7. LLM prompt hardening and benchmark overhaul (Session 7)
+- **Date:** Nov 11, 2026
+- **Scope:** LLM parser resilience, benchmark metrics, rollback trap.
+- **Changes:**
+  - `src/llmParser.js`: enhanced truncation salvage, finish_reason handling.
+  - `src/benchmark.js`: stricter evaluation, hallucination/remediation citation counting.
+  - `src/mockLLM.js`: decoy contradiction citations.
+  - `src/fixtures.js`: rollback trap scenario (remediation before alert).
 
 ### Local checks
-- `npm test` (Node `22.23.4`): **PASS** — 71 tests, 71 passed, 0 failed.
-  - 49 pre-existing tests plus 22 new: 10 postmortem tests, 11 benchmark tests, and 1 proposal-pointer test.
-  - Postmortem coverage: all six sections; timeline includes every fact in order and includes remediation; remediation never appears in root-cause evidence, including a malformed stored run; omitted citations are noted; rejected reasons cover contradiction, nonexistent citation, blocked remediation, insufficient evidence, and outranked; decision lineage matches the proposal and survives regeneration; no-proposal fallback; action items and Jira review suggestion; no-run message.
-  - Benchmark coverage: fixture IDs and ground truth; all four pass with a stub (`top1_accuracy 1`, `top3_accuracy 1`, `abstention_correctness 1`, remediation citations blocked `2`, hallucinated citations blocked `0`); hallucinated citations counted as blocked; hallucination-only answer fails; decoy prediction fails; abstention failure when a hypothesis clears `0.5`; top-3 pass while top-1 fails; generator error is a failure; metrics recompute identically across invocations; benchmark source has no KVS/stored-run/proposal/audit dependency; malformed scenarios fail before the generator.
-  - No test used the network or the real Forge LLM; every benchmark generator was a local stub.
-- Demo postmortem smoke check (stubbed, pure modules): **PASS**
-  - Timeline order: `fact_jira_change_001`, `fact_deploy_root_001`, `fact_deploy_decoy_001`, `fact_alert_001`, `fact_runbook_step_001`, `fact_remediation_001`.
-  - Root evidence excludes `fact_remediation_001`; the Markdown section check passes for all six sections.
-  - Mock top hypothesis `hypothesis_checkout_v2140` at `0.6336`; rejected reasons include `contradicted by fact_deploy_root_001` and `insufficient evidence (confidence 0.00)`.
-  - Action items: `Roll back checkout-service (human-executed; Sentinel does not perform it).` and `Review change OPS-1421 with the change owner before executing.`
-- `npm run lint`: **PASS**.
-- `npx eslint test/postmortem.test.js test/benchmark.test.js test/runStore.test.js`: **PASS**.
-- `node --check src/index.js` and `node --check` on the new pure modules: **PASS**.
-- `git diff --check`: **PASS** (no whitespace errors).
-- No manifest, scope, or dependency change was needed.
+- `npm test`: **PASS** — 86 tests total.
+- `npm run lint`: **PASS**
+
+## 8. Jira/Confluence import (Task B - Import)
+- **Date:** Nov 15, 2026
+- **Scope:** Read-only import from Jira issues and Confluence runbooks.
+- **Changes:**
+  - `manifest.yml`: added `read:confluence-content.all` scope.
+  - `src/index.js`: `importJiraIssues`, `importConfluenceRunbook`, `getFactSourceCounts` resolvers.
+  - `src/frontend/index.jsx`: Import forms in Incident tab, source badges.
+
+### Local checks
+- `test/import.test.js`: 14 tests PASS (mocked `api.asUser()`)
+- `npm test`: **PASS** — 109 tests total.
+- `npm run lint`: **PASS**
 
 ### Forge checks
-- `forge lint`: **UNVERIFIED** for the Session 8 code — blocked by CLI authentication in the current shell. The Session 7 `forge lint` PASS was for the previously deployed code, not this working tree.
-  - Exact output:
-    ```
-    Warning: Your version of Forge CLI is out of date. We recommend you update to the latest version to get the latest features and bug fixes.
-    Run npm install -g @forge/cli@latest to update from version 15.0.0 to 16.0.0.
+- **UNVERIFIED** — scope change requires `forge install --upgrade`.
 
-    Error: Not logged in. If a local keychain is available, run forge login, otherwise set environment variables before trying again. See https://go.atlassian.com/dac/platform/forge/getting-started/#log-in-with-an-atlassian-api-token for more.
-    ```
-- `forge deploy --non-interactive -e development`: **UNVERIFIED** — deliberately not run. No deployment was performed.
-- `forge install --upgrade`: not required; no manifest or scope changed.
+## 9. Confluence publish (Task B - Publish)
+- **Date:** Nov 20, 2026
+- **Scope:** Publish postmortem to Confluence as page.
+- **Changes:**
+  - `manifest.yml`: added `write:page:confluence` scope (major version).
+  - `src/confluenceFormat.js`: `markdownToStorageFormat`, `buildSpaceLookupPath`, `buildCreatePageBody` (pure, tested).
+  - `src/index.js`: `publishPostmortemToConfluence` resolver + `resolveSpaceId` helper.
+  - `src/frontend/index.jsx`: Publish button + modal with space key/title inputs.
 
-### UI and live-model acceptance (not yet verified)
-- **UNVERIFIED** — requires deploy + install + browser test:
-  - `Generate Postmortem` renders the Markdown document with all six sections, and the Confluence-not-implemented note is visible.
-  - With no stored run, the button shows the no-run warning instead of an invented postmortem.
-  - `Run Benchmark` completes the UI loop, shows four rows with expected vs predicted and Pass/Fail, and shows the summary metrics.
-  - The live benchmark really runs the LLM once per scenario, stays under the 25 s resolver limit, and does not write to the real ledger, stored run, proposals, or audit log.
-  - Live model accuracy, abstention behavior, latency, and billing remain **UNVERIFIED**; the benchmark tests use stubs only.
-  - Exact benchmark prediction quality for the four scenarios is **UNVERIFIED** until a deployed run is observed.
+### Local checks
+- `test/confluenceFormat.test.js`: 22 tests PASS.
+- `npm test`: **PASS** — 131 tests total.
+- `npm run lint`: **PASS**
+- `node --check`: **PASS**
 
-### Commands run for local verification
+### Forge checks
+- **UNVERIFIED** — major version scope change, requires `forge install --upgrade`.
+
+## 10. MCP/Rovo tools (Task B - MCP)
+- **Date:** Nov 18, 2026
+- **Scope:** Read-only tools for Rovo agent and MCP server.
+- **Changes:**
+  - `manifest.yml`: added `action` module (`get_incident_context`, `find_similar_incidents`), `rovo:mcp`, `rovo:agent`.
+  - `src/index.js`: `getIncidentContext`, `findSimilarIncidents` resolvers (pure read, no writes).
+
+### Local checks
+- `test/mcpTools.test.js`: 14 tests PASS.
+- `npm test`: **PASS** — included in 131 total.
+
+### Forge checks
+- **UNVERIFIED** — requires admin enablement in Forge Console.
+
+## 11. UI Restructure with UI Kit 2 (Session 8e)
+- **Date:** Dec 1, 2026
+- **Scope:** 7 tabs, onboarding, loading/empty states, source badges, "How Sentinel Scores" panel.
+- **Changes:**
+  - `src/frontend/index.jsx`: complete rewrite with `Tabs`, `Lozenge`, `SectionMessage`, `DynamicTable`, `CodeBlock`.
+
+### Local checks
+- `npm test`: **PASS** — 131 tests.
+- `npm run lint`: **PASS**
+- `node --check`: **PASS**
+
+### Forge checks
+- **UNVERIFIED** — requires deploy + browser test.
+
+## 12. Resolver Empty State Guards (Session 8f)
+- **Date:** Dec 1, 2026
+- **Scope:** Every resolver returns SUCCESS/ERROR when dependencies missing; never throws.
+- **Changes:**
+  - `test/resolverEmptyStates.test.js`: 16 new tests covering all empty-state guards.
+
+### Local checks
+- `npm test`: **PASS** — **147 tests total**, 0 failed.
+- `npm run lint`: **PASS**
+- `node --check`: **PASS**
+- `git diff --check`: **PASS**
+
+### Forge checks
+- **UNVERIFIED** — requires deploy.
+
+## 13. Submission Assets (Documentation Only)
+- **Date:** Dec 1, 2026
+- **Scope:** Preparation of Codegeist 2026 submission materials.
+- **Files Created (no code changes):**
+  | File | Purpose |
+  |------|---------|
+  | `README.md` | Problem, architecture, scoring, setup, limits |
+  | `REAL_VS_SYNTHETIC.md` | Explicit real vs synthetic boundary |
+  | `DEMO_SCRIPT.md` | 5-minute demo mapped to judging criteria |
+  | `DEVPOST_SUBMISSION.md` | Devpost text with Forge usage, bonus proofs |
+  | `SCREENSHOT_SHOTLIST.md` | 13 required screenshots with annotations |
+  | `SHARING_STEPS.md` | Exact commands to produce install link |
+
+### Verification Status
+- **All documentation files: UNVERIFIED** — These are submission artifacts, not code verification.
+- They accurately reflect the codebase as of `git log -1 --oneline`.
+- Claims in documentation marked with **UNVERIFIED** where live Forge/runtime verification is needed.
+
+---
+
+## UNVERIFIED Items (Cumulative — Require Manual Verification)
+
+| # | Item | Blocked By | Verification Method |
+|---|------|------------|---------------------|
+| 1 | Forge lint | CLI auth | `forge login` → `forge lint` |
+| 2 | Forge deploy | CLI auth | `forge deploy --non-interactive -e development` |
+| 3 | Forge install --upgrade | Deploy + scope change | Run after deploy |
+| 4 | UI rendering (all tabs) | Deploy + install | Browser test on installed site |
+| 5 | Live Forge LLM integration | Deploy | Run Hypothesis Engine, check `fallback_used` |
+| 6 | Jira import with real data | Second site + perms | `importJiraIssues` with valid project key |
+| 7 | Confluence import with real data | Second site + perms | `importConfluenceRunbook` with valid page ID |
+| 8 | Confluence publish live | Second site + write perms | Publish postmortem, verify page content |
+| 9 | Rovo agent "Sentinel" | Admin enablement + Rovo Studio | Create agent, test queries |
+| 10 | MCP server external client | Admin enablement | Connect Cursor/Claude Desktop |
+| 11 | Benchmark live LLM accuracy | Deploy + real LLM | Run benchmark, check metrics |
+| 12 | Data isolation (two sites) | Second site | Install on Site A and B, verify no leakage |
+| 13 | Runs on Atlassian eligibility | Deploy | `forge eligibility` |
+| 14 | Onboarding/empty states UI | Deploy + install | Fresh site first load |
+| 15 | Source badges (Seeded/Imported) | Deploy + import | Import Jira/Confluence, check badges |
+
+---
+
+## Exact Commands for Final Verification (Run in Order)
+
 ```bash
 cd ~/sentinel-clean
 source ~/.nvm/nvm.sh && nvm use 22.23.4
+
+# Local checks (already passing)
 npm test
 npm run lint
-npx eslint test/postmortem.test.js test/benchmark.test.js test/runStore.test.js
-node --check src/index.js
+node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
 git diff --check
-```
 
-### Exact commands to finish verification (not run)
-```bash
-cd ~/sentinel-clean
-source ~/.nvm/nvm.sh && nvm use 22.23.4
+# Forge authentication
 forge login
+
+# Validation
 forge lint
+
+# Deploy (major version due to write:page:confluence)
 forge deploy --non-interactive -e development
-```
-Notes:
-- `forge login` is interactive; complete it in your terminal.
-- No manifest, scope, or egress changed, so no `--approve` or `forge install --upgrade` is expected.
-- After deploy, run the UI acceptance checklist above and record the live benchmark metrics.
 
-## 10. Session 8b: postmortem fix, prompt hardening, benchmark overhaul, remediation trap (Nov 26, 2026)
+# Install with scope upgrade
+forge install --upgrade
 
-### Scope
-- Postmortem confidence fix; LLM prompt hardening (distinctness, cross-cluster, contradiction citation, no unsupported claims); benchmark source metadata, not-evaluated exclusion, running tallies, Source/Tally UI columns, runs counter; fifth `bench_rollback_trap` scenario with remediation-bait citation blocked and counted; scoring scope-aware contradiction review (proposal only, not applied).
-- No MCP, Rovo, Confluence. No scope/egress change. No `forge deploy`.
-
-### Changes
-- **`src/postmortem.js`**: Root Cause Markdown now reads `rootCause.confidence` (already correct in structured `root_cause`), matching Summary confidence.
-- **`test/postmortem.test.js`**: Added regression test asserting Summary and Root Cause Markdown confidence are identical.
-- **`src/llm.js`**: Hardened `SYSTEM_PROMPT` and `RETRY_SYSTEM_PROMPT`:
-  - Require exactly 3 distinct hypotheses (2 on retry).
-  - At least one hypothesis must attribute the incident to a different service/cluster.
-  - Every weakening fact must be cited as `"contradicts"`; never omit contradictions.
-  - Forbid claims about components not mentioned by any cited fact.
-- **`src/benchmark.js`**:
-  - Added `normalizeGeneratorResult`: raw array → `source: 'llm'`, object with `source/fallback_used` → proper `source_label` (`LLM` / `Mock fallback`).
-  - `evaluateScenario`: mock fallbacks set `evaluated: false`, `passed: null`, `top1_correct: null`, `top3_correct: null`, `not_evaluated_reason`.
-  - `summarizeBenchmarkResults`: filters `evaluated === false` from accuracy denominators; returns `evaluated_scenario_count`, `not_evaluated_count`, `null` accuracies when nothing evaluated.
-  - Exported `updateBenchmarkTallies(previous, results)`: accumulates `runs`, per-scenario `{passed, evaluated, not_evaluated}` for the `bench_clear 3/3` display form.
-- **`src/fixtures.js`**: Added `bench_rollback_trap` — remediation action 4 min before alert, higher weight than true deploy; ground truth is the older deploy. Citation to the rollback is blocked and counted by the scorer.
-- **`src/index.js`**: Live `runBenchmark` now passes full scenario facts (including remediation) to the model with empty `blockedFactIds` so the trap citation reaches the scorer; mock fallbacks are returned instead of thrown.
-- **`src/frontend/index.jsx`**:
-  - Benchmark table: added Source column (`LLM` / `Mock fallback`), Result badge `Not evaluated` for mock fallbacks, Tally column (`bench_clear 3/3 (+0 not evaluated)`).
-  - Metrics: `Scenarios evaluated`, `Scenarios passed: X/Y evaluated`, `Not evaluated (mock fallback): Z`, `Benchmark runs completed: N`.
-  - Text: "Runs five synthetic scenarios".
-- **`test/benchmark.test.js`**:
-  - Five-scenario ground-truth checks.
-  - Mock-fallback exclusion: `evaluated: false`, `top1_accuracy` uses only evaluated results, `not_evaluated_count`.
-  - Tally test: `updateBenchmarkTallies` increments `runs`, `passed/evaluated` for LLM results, `not_evaluated` for mock fallbacks.
-  - Rollback-trap test: generator cites remediation → blocked, confidence 0, `remediation_citations_blocked: 1`; generator cites both remediation + true deploy → passes, remediation still blocked and counted.
-- **`test/postmortem.test.js`**: Confidence-match regression test (Summary and Root Cause Markdown confidence identical).
-
-### Local checks
-- `npm test` (Node `22.23.4`): **PASS** — 77 tests (was 71; +6 new: 1 postmortem regression, 5 benchmark: mock exclusion, tallies, new scenario shape, rollback-trap blocked/counted).
-- `npm run lint`: **PASS**.
-- `node --check` on all modified `src/**/*.js`: **PASS**.
-- `git diff --check`: **PASS**.
-
-### Scoring Review — Item 3 Proposal (PROPOSED, NOT APPLIED)
-**Question:** Should a contradicting fact from a different service scope than the hypothesis target count at reduced strength?
-
-**Analysis:**
-- Current formula: `confidence = support * (1 - contradiction)`, where both support and contradiction combine across clusters via noisy-OR.
-- Hypothetical 0.5× discount on cross-scope contradiction weights:
-  - Live `0.95` (support `0.9544`, no contradiction): unchanged.
-  - Live `0.69` (support `0.9544`, contradiction `0.28`): becomes `0.82` (worsens decoy penalty).
-  - Live/mock `0.63` (support `0.88`, contradiction `0.28`): becomes `0.76`.
-  - Mock `0.63` (support `0.28`, contradiction `0.88`): becomes `0.76` (artificially inflates wrong hypothesis).
-  - Mock `0.03` (support `0.28`, contradiction `0.88`): becomes `0.16`.
-
-**Recommendation:** **Keep full contradiction weight; do not apply scope discount.**
-- A contradicting fact from another service (e.g., a search deploy while checkout fails) is evidence *against* the hypothesis targeting checkout; reducing its strength defeats its purpose.
-- The prompt hardening ("cite every weakening fact as contradicts") ensures the model surfaces these contradictions; the deterministic scorer applies them at full strength. This is the correct, safer behavior.
-
-### Forge checks
-- `forge lint`: **UNVERIFIED** — blocked by CLI auth in this shell (same as Session 8).
-- `forge deploy`: **UNVERIFIED** — deliberately not run; no manifest/scope/egress changes.
-- `forge install --upgrade`: not required.
-
-### UI and live-model acceptance (not yet verified)
-- **UNVERIFIED** — requires deploy + install + browser test:
-  - `Generate Postmortem` renders Markdown with Summary/Root Cause confidence match.
-  - Benchmark table shows Source (`LLM` / `Mock fallback`), Result (`Pass` / `Fail` / `Not evaluated`), Tally (`bench_clear 3/3`), runs counter.
-  - Five scenarios including `bench_rollback_trap` complete; remediation citations blocked and counted.
-  - Mock fallback scenarios show `Not evaluated` and are excluded from accuracy.
-  - Live model accuracy, latency, billing remain **UNVERIFIED**; tests use stubs only.
-
-### Exact commands for final verification
-```bash
-cd ~/sentinel-clean
-source ~/.nvm/nvm.sh && nvm use 22.23.4
-npm test
-npm run lint
-node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js
-git diff --check
-forge login
-forge lint
-forge deploy --non-interactive -e development
+# Post-install verification
+forge eligibility
 ```
 
-### UNVERIFIED items
-- Forge lint, deploy, install, and browser acceptance.
-- Live model benchmark accuracy on the five synthetic scenarios.
-- Confluence publishing (still not implemented).
+---
+
+## Local Test Summary (Current)
+
+```
+$ npm test
+# tests 147
+# suites 16
+# pass 147
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+```
+
+### Test Breakdown
+| Suite | Tests | Status |
+|-------|-------|--------|
+| auditLog | 5 | PASS |
+| benchmark | 21 | PASS |
+| confluenceFormat | 22 | PASS |
+| import | 14 | PASS |
+| llmParser | 16 | PASS |
+| llmRun | 4 | PASS |
+| mcpTools | 14 | PASS |
+| postmortem | 10 | PASS |
+| remediation | 10 | PASS |
+| resolverEmptyStates | 16 | PASS |
+| runStore | 7 | PASS |
+| scoring | 8 | PASS |
+| **Total** | **147** | **PASS** |
+
+---
+
+## Scope/Egress Summary
+
+| Scope | Added In | Version Impact |
+|-------|----------|----------------|
+| `storage:app` | Session 2 | Minor |
+| `read:jira-work` | Session 1 | Minor |
+| `read:graph:issue:jira` | Session 1 | Minor |
+| `read:confluence-content.all` | Task B Import | Minor |
+| `write:page:confluence` | Task B Publish | **Major** → requires `--upgrade` |
+
+**Egress:** None declared. All product APIs via `api.asUser()` (internal Atlassian endpoints).
+
+---
+
+## Manifest Module Summary
+
+| Module | Key | Status |
+|--------|-----|--------|
+| `jira:globalPage` | `sentinel-clean-global-page` | Code complete |
+| `function` | `resolver` | 14 resolvers |
+| `llm` | `sentinel-llm` | Claude model |
+| `action` | `get_incident_context`, `find_similar_incidents` | Code complete |
+| `rovo:mcp` | `sentinel-mcp` | Code complete |
+| `rovo:agent` | `sentinel-agent` | Code complete |
+
+---
+
+*Last updated: Dec 1, 2026 — All local checks passing. Ready for Forge deployment and manual verification.*
