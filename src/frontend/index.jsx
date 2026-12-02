@@ -6,6 +6,8 @@ import ForgeReconciler, {
   CodeBlock,
   DynamicTable,
   Inline,
+  Label,
+  Link,
   Lozenge,
   SectionMessage,
   Stack,
@@ -16,7 +18,7 @@ import ForgeReconciler, {
   Tabs,
   Text,
   TextArea,
-  TextField,
+  Textfield,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -418,36 +420,36 @@ function sourceLabel(run) {
 
 function SourceBadge({ source, fallback }) {
   if (fallback) {
-    return <Lozenge appearance="warning" text="Mock (fallback)" />;
+    return <Lozenge appearance="warning">Mock (fallback)</Lozenge>;
   }
   return source === 'llm' ? (
-    <Lozenge appearance="success" text="LLM" />
+    <Lozenge appearance="success">LLM</Lozenge>
   ) : (
-    <Lozenge appearance="default" text="Mock" />
+    <Lozenge appearance="default">Mock</Lozenge>
   );
 }
 
 function FactSourceBadge({ sourceSystem }) {
   if (sourceSystem === 'jira') {
-    return <Lozenge appearance="default" text="Jira" />;
+    return <Lozenge appearance="default">Jira</Lozenge>;
   }
   if (sourceSystem === 'confluence') {
-    return <Lozenge appearance="default" text="Confluence" />;
+    return <Lozenge appearance="default">Confluence</Lozenge>;
   }
-  return <Lozenge appearance="default" text="Demo" />;
+  return <Lozenge appearance="default">Demo</Lozenge>;
 }
 
 function ConfidenceLozenge({ confidence }) {
   if (!Number.isFinite(confidence)) {
-    return <Lozenge appearance="default" text="n/a" />;
+    return <Lozenge appearance="default">n/a</Lozenge>;
   }
   if (confidence >= 0.7) {
-    return <Lozenge appearance="success" text={confidence.toFixed(2)} />;
+    return <Lozenge appearance="success">{confidence.toFixed(2)}</Lozenge>;
   }
   if (confidence >= 0.4) {
-    return <Lozenge appearance="warning" text={confidence.toFixed(2)} />;
+    return <Lozenge appearance="warning">{confidence.toFixed(2)}</Lozenge>;
   }
-  return <Lozenge appearance="removed" text={confidence.toFixed(2)} />;
+  return <Lozenge appearance="removed">{confidence.toFixed(2)}</Lozenge>;
 }
 
 const App = () => {
@@ -1056,7 +1058,7 @@ const App = () => {
         <Box>
           <Inline alignBlock="center" space="space.300">
             <Strong>Sentinel Fact Ledger</Strong>
-            <Badge appearance="new">Codegeist 2026</Badge>
+            <Lozenge appearance="information">Codegeist 2026</Lozenge>
           </Inline>
         </Box>
 
@@ -1093,9 +1095,9 @@ const App = () => {
           <Box>
             <Inline alignBlock="center" space="space.200">
               <Text weight="bold">Fact sources:</Text>
-              <Lozenge appearance="default" text={`Seeded: ${sourceCounts.seeded}`} />
-              <Lozenge appearance="default" text={`Imported: ${sourceCounts.imported}`} />
-              <Lozenge appearance="primary" text={`Total: ${sourceCounts.total}`} />
+              <Lozenge appearance="default">{`Seeded: ${sourceCounts.seeded}`}</Lozenge>
+              <Lozenge appearance="default">{`Imported: ${sourceCounts.imported}`}</Lozenge>
+              <Lozenge appearance="information">{`Total: ${sourceCounts.total}`}</Lozenge>
             </Inline>
           </Box>
         )}
@@ -1149,25 +1151,28 @@ const App = () => {
                   overwrite existing facts.
                 </Text>
                 <Stack space="space.200">
-                  <TextField
+                  <Label labelFor="jira-project-key">Jira Project Key</Label>
+                  <Textfield
+                    id="jira-project-key"
                     name="jira-project-key"
-                    label="Jira Project Key"
                     placeholder="e.g., OPS, PROJ"
                     value={jiraProjectKey}
                     onChange={(e) => setJiraProjectKey(e.target?.value || '')}
                     isDisabled={isBusy}
                   />
-                  <TextField
+                  <Label labelFor="jira-jql">Optional JQL Filter</Label>
+                  <Textfield
+                    id="jira-jql"
                     name="jira-jql"
-                    label="Optional JQL Filter"
                     placeholder="project = OPS AND created >= -30d"
                     value={jiraJql}
                     onChange={(e) => setJiraJql(e.target?.value || '')}
                     isDisabled={isBusy}
                   />
-                  <TextField
+                  <Label labelFor="jira-max-results">Max Results</Label>
+                  <Textfield
+                    id="jira-max-results"
                     name="jira-max-results"
-                    label="Max Results"
                     type="number"
                     value={jiraMaxResults}
                     onChange={(e) => setJiraMaxResults(e.target?.value || '50')}
@@ -1182,9 +1187,10 @@ const App = () => {
                   </Button>
                 </Stack>
                 <Stack space="space.200">
-                  <TextField
+                  <Label labelFor="confluence-page-id">Confluence Page ID</Label>
+                  <Textfield
+                    id="confluence-page-id"
                     name="confluence-page-id"
-                    label="Confluence Page ID"
                     placeholder="e.g., 123456"
                     value={confluencePageId}
                     onChange={(e) => setConfluencePageId(e.target?.value || '')}
@@ -1238,7 +1244,7 @@ const App = () => {
               <Box>
                 <Inline alignBlock="center" space="space.300">
                   <Strong>Sentinel Facts</Strong>
-                  <Text color="subtle">
+                  <Text color="color.text.subtle">
                     {facts.length} fact{facts.length === 1 ? '' : 's'} in ledger
                   </Text>
                 </Inline>
@@ -1251,7 +1257,7 @@ const App = () => {
                 emptyView={
                   <>
                     <Text>No facts loaded yet.</Text>
-                    <Text color="subtle">Go to the Incident tab and click "Load demo scenario" or import from Jira/Confluence.</Text>
+                    <Text color="color.text.subtle">Go to the Incident tab and click "Load demo scenario" or import from Jira/Confluence.</Text>
                   </>
                 }
               />
@@ -1284,7 +1290,7 @@ const App = () => {
                     <Text>Source:</Text>
                     <SourceBadge source={engineRun.source} fallback={engineRun.fallback_used} />
                     {engineRun.source === 'llm' && engineRun.model && (
-                      <Text color="subtle">({engineRun.model})</Text>
+                      <Text color="color.text.subtle">({engineRun.model})</Text>
                     )}
                   </Inline>
                 )}
@@ -1308,7 +1314,7 @@ const App = () => {
                 emptyView={
                   <>
                     <Text>No hypotheses scored yet.</Text>
-                    <Text color="subtle">Click "Run Hypothesis Engine" above.</Text>
+                    <Text color="color.text.subtle">Click "Run Hypothesis Engine" above.</Text>
                   </>
                 }
               />
@@ -1375,17 +1381,17 @@ const App = () => {
                       <Text>
                         Run source: <SourceBadge source={proposalRun.source} fallback={proposalRun.fallback_used} />
                         {proposalRun.source === 'llm' && proposalRun.model && (
-                          <Text color="subtle">({proposalRun.model})</Text>
+                          <Text color="color.text.subtle">({proposalRun.model})</Text>
                         )}
                       </Text>
                       {proposalRun.fallback_used && (
-                        <Text color="subtle">
+                        <Text color="color.text.subtle">
                           Fallback reason: {proposalRun.fallback_reason || 'unknown'}
                         </Text>
                       )}
                     </Inline>
                     {proposalRun.run_created_at && (
-                      <Text color="subtle">Run scored at: {proposalRun.run_created_at}</Text>
+                      <Text color="color.text.subtle">Run scored at: {proposalRun.run_created_at}</Text>
                     )}
                     <Text>
                       {proposalRun.top_hypothesis
@@ -1417,8 +1423,9 @@ const App = () => {
                     />
                     <Text>Text diff / rollback instructions:</Text>
                     <CodeBlock text={proposalRun.proposal.diff || ''} language="text" />
-                    <Text>Note (optional):</Text>
+                    <Label labelFor="decision-note">Note (optional)</Label>
                     <TextArea
+                      id="decision-note"
                       name="decision-note"
                       placeholder="Add a note for the audit log"
                       value={decisionNote}
@@ -1456,7 +1463,7 @@ const App = () => {
             <Stack space="space.200">
               <Box>
                 <Strong>Audit Log</Strong>
-                <Text color="subtle">
+                <Text color="color.text.subtle">
                   Append-only record of all proposal decisions (approve/reject) with confidence,
                   evidence, and notes.
                 </Text>
@@ -1469,7 +1476,7 @@ const App = () => {
                 emptyView={
                   <>
                     <Text>No decisions recorded yet.</Text>
-                    <Text color="subtle">Approve or reject a proposal to create an audit entry.</Text>
+                    <Text color="color.text.subtle">Approve or reject a proposal to create an audit entry.</Text>
                   </>
                 }
               />
@@ -1524,23 +1531,25 @@ const App = () => {
                 <SectionMessage appearance="information" title="Publish to Confluence">
                   <Stack space="space.200">
                     <Text>Enter the Confluence space key and page title.</Text>
-                    <TextField
+                    <Label labelFor="confluence-space-key">Space Key</Label>
+                    <Textfield
+                      id="confluence-space-key"
                       name="confluence-space-key"
-                      label="Space Key"
                       placeholder="e.g., OPS, SRE, TEAM"
                       value={confluenceSpaceKey}
                       onChange={(e) => setConfluenceSpaceKey(e.target?.value || '')}
                       isDisabled={isPublishLoading}
-                      required
+                      isRequired
                     />
-                    <TextField
+                    <Label labelFor="confluence-page-title">Page Title</Label>
+                    <Textfield
+                      id="confluence-page-title"
                       name="confluence-page-title"
-                      label="Page Title"
                       placeholder="Postmortem: 2026-01-15"
                       value={confluencePageTitle}
                       onChange={(e) => setConfluencePageTitle(e.target?.value || '')}
                       isDisabled={isPublishLoading}
-                      required
+                      isRequired
                     />
                     <Inline space="space.200">
                       <Button
@@ -1559,15 +1568,15 @@ const App = () => {
                       </Button>
                     </Inline>
                     {publishResult && publishResult.status === 'SUCCESS' && (
-                      <Text color="green">
-                        <strong>Published successfully!</strong> Page:{' '}
-                        <a href={publishResult.pageUrl} target="_blank" rel="noopener noreferrer">
+                      <Text color="color.text.success">
+                        <Strong>Published successfully!</Strong> Page:{' '}
+                        <Link href={publishResult.pageUrl} openNewTab>
                           {publishResult.pageTitle}
-                        </a>
+                        </Link>
                       </Text>
                     )}
                     {publishResult && publishResult.status === 'ERROR' && (
-                      <Text color="red">Error: {publishResult.message}</Text>
+                      <Text color="color.text.danger">Error: {publishResult.message}</Text>
                     )}
                   </Stack>
                 </SectionMessage>
@@ -1633,7 +1642,7 @@ const App = () => {
                       </Box>
                     </Inline>
                     {benchmarkMetrics.not_evaluated_count > 0 && (
-                      <Text color="subtle">
+                      <Text color="color.text.subtle">
                         Not evaluated (mock fallback): {benchmarkMetrics.not_evaluated_count}
                       </Text>
                     )}
@@ -1647,7 +1656,7 @@ const App = () => {
                         <Text>{benchmarkMetrics.remediation_citations_blocked}</Text>
                       </Box>
                     </Inline>
-                    <Text color="subtle">Label: {BENCHMARK_LABEL}.</Text>
+                    <Text color="color.text.subtle">Label: {BENCHMARK_LABEL}.</Text>
                   </Box>
                 </Stack>
               )}
@@ -1660,7 +1669,7 @@ const App = () => {
                 emptyView={
                   <>
                     <Text>No benchmark results yet.</Text>
-                    <Text color="subtle">Click "Run Benchmark" above.</Text>
+                    <Text color="color.text.subtle">Click "Run Benchmark" above.</Text>
                   </>
                 }
               />
