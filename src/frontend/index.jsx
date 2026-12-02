@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
-  Badge,
   Box,
   Button,
   CodeBlock,
@@ -78,198 +77,29 @@ const BLAST_RADIUS_HEAD = {
 const AUDIT_HEAD = {
   cells: [
     { key: 'decision', content: 'Decision', isSortable: true },
-    {
-      key: 'decided_at',
-      content: 'Decided At',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    {
-      key: 'decided_by',
-      content: 'Decided By',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    {
-      key: 'proposal_id',
-      content: 'Proposal',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    {
-      key: 'hypothesis_id',
-      content: 'Hypothesis',
-      isSortable: true,
-      shouldTruncate: true,
-    },
+    { key: 'proposal', content: 'Proposal', isSortable: true },
     { key: 'confidence', content: 'Confidence', isSortable: true },
-    {
-      key: 'evidence',
-      content: 'Evidence',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    {
-      key: 'note',
-      content: 'Note',
-      isSortable: true,
-      shouldTruncate: true,
-    },
+    { key: 'corroboration', content: 'Corroboration', isSortable: true },
+    { key: 'note', content: 'Note', isSortable: true, shouldTruncate: true },
+    { key: 'decided_by', content: 'Decided By', isSortable: true },
+    { key: 'decided_at', content: 'Decided At', isSortable: true },
   ],
 };
 
-const BENCHMARK_HEAD = {
-  cells: [
-    {
-      key: 'scenario',
-      content: 'Scenario',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    {
-      key: 'source',
-      content: 'Source',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    {
-      key: 'expected',
-      content: 'Expected',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    {
-      key: 'predicted',
-      content: 'Predicted',
-      isSortable: true,
-      shouldTruncate: true,
-    },
-    { key: 'confidence', content: 'Confidence', isSortable: true },
-    { key: 'result', content: 'Result', isSortable: true },
-    { key: 'tally', content: 'Tally', isSortable: true },
-  ],
-};
-
-function toRows(facts) {
-  return facts.map((fact) => ({
-    key: fact.fact_id,
-    cells: [
-      { key: `${fact.fact_id}:type`, content: fact.fact_type },
-      { key: `${fact.fact_id}:summary`, content: fact.summary },
-      { key: `${fact.fact_id}:weight`, content: Number(fact.weight).toFixed(2) },
-      { key: `${fact.fact_id}:cluster`, content: fact.cluster },
-      { key: `${fact.fact_id}:environment`, content: fact.environment },
-    ],
-  }));
-}
-
-function formatConfidence(value) {
-  return Number.isFinite(value) ? value.toFixed(2) : '0.00';
-}
-
-function citationLabel(citation) {
-  if (!citation || typeof citation.fact_id !== 'string') {
-    return null;
-  }
-  if (citation.role === 'context') {
-    return `${citation.fact_id} (context)`;
-  }
-  if (citation.stance === 'supports' || citation.stance === 'contradicts') {
-    return `${citation.fact_id} (${citation.stance})`;
-  }
-  return citation.fact_id;
-}
-
-function evidenceFor(hypothesis) {
-  const citations = Array.isArray(hypothesis.citations)
-    ? hypothesis.citations
-        .map((citation) => citationLabel(citation))
-        .filter((label) => label !== null)
-    : [];
-  const validIds = Array.isArray(hypothesis.valid_citation_ids)
-    ? hypothesis.valid_citation_ids
-    : [];
-  const rejectedIds = Array.isArray(hypothesis.rejected_citation_ids)
-    ? hypothesis.rejected_citation_ids
-    : [];
-  const blockedIds = Array.isArray(hypothesis.blocked_citation_ids)
-    ? hypothesis.blocked_citation_ids
-    : [];
-
-  const cited =
-    citations.length > 0
-      ? citations.join(', ')
-      : validIds.length > 0
-      ? validIds.join(', ')
-      : 'None';
-  const hallucinationNote =
-    rejectedIds.length > 0
-      ? ` (Blocked: ${rejectedIds.length} hallucinated facts)`
-      : '';
-  const guardNote =
-    blockedIds.length > 0
-      ? ` (Causal guard: ${blockedIds.length} remediation citations blocked)`
-      : '';
-
-  return `${cited}${hallucinationNote}${guardNote}`;
-}
-
-function toHypothesisRows(hypotheses) {
-  return hypotheses.map((hypothesis, index) => {
-    const corroboration = Number.isFinite(hypothesis.corroboration)
-      ? hypothesis.corroboration
-      : 0;
-    const rank = Number.isFinite(hypothesis.rank) ? hypothesis.rank : index + 1;
-
-    return {
-      key: `hypothesis:${index}`,
-      cells: [
-        {
-          key: `hypothesis:${index}:rank`,
-          content: String(rank),
-        },
-        {
-          key: `hypothesis:${index}:summary`,
-          content: hypothesis.summary,
-        },
-        {
-          key: `hypothesis:${index}:confidence`,
-          content: formatConfidence(hypothesis.confidence),
-        },
-        {
-          key: `hypothesis:${index}:corroboration`,
-          content: (
-            <Badge appearance={corroboration > 0 ? 'primary' : 'default'}>
-              {String(corroboration)}
-            </Badge>
-          ),
-        },
-        {
-          key: `hypothesis:${index}:status`,
-          content: hypothesis.insufficient_evidence
-            ? 'Insufficient Evidence'
-            : 'Ranked',
-        },
-        {
-          key: `hypothesis:${index}:evidence`,
-          content: evidenceFor(hypothesis),
-        },
-      ],
-    };
-  });
+function messageFor(error) {
+  return error?.message || String(error);
 }
 
 function evidenceRows(citations) {
   if (!Array.isArray(citations) || citations.length === 0) {
     return [];
   }
-
-  return citations.map((citation, index) => ({
-    key: `evidence:${citation.fact_id ?? index}`,
+  return citations.map((c, i) => ({
+    key: `evidence:${c.fact_id}:${i}`,
     cells: [
-      { key: `evidence:${index}:fact`, content: citation.fact_id },
-      { key: `evidence:${index}:stance`, content: citation.stance },
-      { key: `evidence:${index}:role`, content: citation.role },
+      { key: `evidence:${c.fact_id}:${i}:fact`, content: c.fact_id },
+      { key: `evidence:${c.fact_id}:${i}:stance`, content: c.stance },
+      { key: `evidence:${c.fact_id}:${i}:role`, content: c.role },
     ],
   }));
 }
@@ -278,137 +108,17 @@ function blastRadiusRows(blastRadius) {
   if (!Array.isArray(blastRadius) || blastRadius.length === 0) {
     return [];
   }
-
-  return blastRadius.map((entry, index) => ({
-    key: `blast:${entry.service ?? index}`,
+  return blastRadius.map((b, i) => ({
+    key: `blast:${b.service}:${i}`,
     cells: [
-      { key: `blast:${index}:service`, content: entry.service },
-      { key: `blast:${index}:owner`, content: entry.owner },
+      { key: `blast:${b.service}:${i}:service`, content: b.service },
+      { key: `blast:${b.service}:${i}:owner`, content: b.owner || 'unknown' },
       {
-        key: `blast:${index}:dependents`,
-        content: Array.isArray(entry.dependents)
-          ? entry.dependents.join(', ')
-          : '',
+        key: `blast:${b.service}:${i}:dependents`,
+        content: Array.isArray(b.dependents) ? b.dependents.join(', ') : 'none',
       },
     ],
   }));
-}
-
-function auditRows(audits) {
-  if (!Array.isArray(audits) || audits.length === 0) {
-    return [];
-  }
-
-  return audits.map((audit, index) => ({
-    key: `audit:${audit.audit_id ?? index}`,
-    cells: [
-      { key: `audit:${index}:decision`, content: audit.decision },
-      { key: `audit:${index}:decided_at`, content: audit.decided_at },
-      { key: `audit:${index}:decided_by`, content: audit.decided_by },
-      { key: `audit:${index}:proposal_id`, content: audit.proposal_id },
-      { key: `audit:${index}:hypothesis_id`, content: audit.hypothesis_id },
-      {
-        key: `audit:${index}:confidence`,
-        content: Number.isFinite(audit.confidence_at_decision)
-          ? audit.confidence_at_decision.toFixed(2)
-          : '0.00',
-      },
-      {
-        key: `audit:${index}:evidence`,
-        content: Array.isArray(audit.evidence_fact_ids)
-          ? audit.evidence_fact_ids.join(', ')
-          : '',
-      },
-      { key: `audit:${index}:note`, content: audit.note ?? '' },
-    ],
-  }));
-}
-
-function messageFor(error) {
-  return error && error.message ? error.message : String(error);
-}
-
-function formatAccuracy(value) {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? `${Math.round(value * 100)}%`
-    : 'n/a';
-}
-
-function benchmarkTallyLabel(tallies, scenarioId) {
-  const scenarioTallies =
-    tallies && tallies.scenarios ? tallies.scenarios : null;
-  const tally = scenarioTallies ? scenarioTallies[scenarioId] : null;
-  if (!tally) {
-    return '0/0';
-  }
-
-  const base = `${tally.passed}/${tally.evaluated}`;
-  return tally.not_evaluated > 0
-    ? `${base} (+${tally.not_evaluated} not evaluated)`
-    : base;
-}
-
-function benchmarkRows(results, tallies) {
-  if (!Array.isArray(results) || results.length === 0) {
-    return [];
-  }
-
-  return results.map((result, index) => {
-    const evaluated = result.evaluated !== false;
-    const sourceLabel =
-      result.source_label || (result.source === 'mock' ? 'Mock fallback' : 'LLM');
-
-    return {
-      key: `benchmark:${result.scenario_id ?? index}`,
-      cells: [
-        { key: `benchmark:${index}:scenario`, content: result.scenario_id },
-        { key: `benchmark:${index}:source`, content: sourceLabel },
-        { key: `benchmark:${index}:expected`, content: result.expected_label },
-        {
-          key: `benchmark:${index}:predicted`,
-          content: result.error
-            ? `${result.predicted_label} (${result.error})`
-            : result.predicted_label,
-        },
-        {
-          key: `benchmark:${index}:confidence`,
-          content:
-            typeof result.confidence === 'number'
-              ? result.confidence.toFixed(2)
-              : 'n/a',
-        },
-        {
-          key: `benchmark:${index}:result`,
-          content: evaluated ? (
-            <Badge appearance={result.passed ? 'success' : 'danger'}>
-              {result.passed ? 'Pass' : 'Fail'}
-            </Badge>
-          ) : (
-            <Badge appearance="default">Not evaluated</Badge>
-          ),
-        },
-        {
-          key: `benchmark:${index}:tally`,
-          content: benchmarkTallyLabel(tallies, result.scenario_id),
-        },
-      ],
-    };
-  });
-}
-
-function mergeBenchmarkResults(existing, incoming) {
-  const byScenario = new Map();
-  for (const result of Array.isArray(existing) ? existing : []) {
-    if (result && typeof result.scenario_id === 'string') {
-      byScenario.set(result.scenario_id, result);
-    }
-  }
-  for (const result of Array.isArray(incoming) ? incoming : []) {
-    if (result && typeof result.scenario_id === 'string') {
-      byScenario.set(result.scenario_id, result);
-    }
-  }
-  return Array.from(byScenario.values());
 }
 
 function sourceLabel(run) {
@@ -452,597 +162,60 @@ function ConfidenceLozenge({ confidence }) {
   return <Lozenge appearance="removed">{confidence.toFixed(2)}</Lozenge>;
 }
 
+function benchmarkTallyLabel(tallies, scenarioId) {
+  if (!tallies || !tallies[scenarioId]) {
+    return '—';
+  }
+  const t = tallies[scenarioId];
+  return `Pass: ${t.pass_count}, Fail: ${t.fail_count}, Errors: ${t.error_count}, Skipped: ${t.skipped_count}`;
+}
+
 const App = () => {
   const [facts, setFacts] = useState([]);
   const [hypotheses, setHypotheses] = useState([]);
   const [engineRun, setEngineRun] = useState(null);
   const [proposalRun, setProposalRun] = useState(null);
   const [auditLog, setAuditLog] = useState([]);
-  const [decision, setDecision] = useState(null);
-  const [decisionNote, setDecisionNote] = useState('');
+  const [postmortem, setPostmortem] = useState(null);
+  const [benchmarkResults, setBenchmarkResults] = useState([]);
+  const [benchmarkMetrics, setBenchmarkMetrics] = useState(null);
+  const [showOnboarding, setShowOnboarding] = useState(true);
   const [message, setMessage] = useState(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
   const [isEngineLoading, setIsEngineLoading] = useState(false);
   const [isProposalLoading, setIsProposalLoading] = useState(false);
   const [isDecisionLoading, setIsDecisionLoading] = useState(false);
-  const [postmortem, setPostmortem] = useState(null);
   const [isPostmortemLoading, setIsPostmortemLoading] = useState(false);
-  const [benchmarkResults, setBenchmarkResults] = useState([]);
-  const [benchmarkMetrics, setBenchmarkMetrics] = useState(null);
-  const [benchmarkTallies, setBenchmarkTallies] = useState(() => ({
-    runs: 0,
-    scenarios: {},
-  }));
   const [isBenchmarkLoading, setIsBenchmarkLoading] = useState(false);
-
-  // Import from Jira/Confluence
+  const [isImportLoading, setIsImportLoading] = useState(false);
+  const [isPublishLoading, setIsPublishLoading] = useState(false);
+  const [importResult, setImportResult] = useState(null);
+  const [publishResult, setPublishResult] = useState(null);
+  const [showPublishModal, setShowPublishModal] = useState(false);
   const [jiraProjectKey, setJiraProjectKey] = useState('');
-  const [jiraJql, setJiraJql] = useState('');
+  const [jiraJql, setJiraJql] = useState('project = OPS AND created >= -30d');
   const [jiraMaxResults, setJiraMaxResults] = useState('50');
   const [confluencePageId, setConfluencePageId] = useState('');
-  const [importResult, setImportResult] = useState(null);
-  const [isImportLoading, setIsImportLoading] = useState(false);
-  const [sourceCounts, setSourceCounts] = useState({ seeded: 0, imported: 0, total: 0 });
-
-  // Publish to Confluence
   const [confluenceSpaceKey, setConfluenceSpaceKey] = useState('');
   const [confluencePageTitle, setConfluencePageTitle] = useState('');
-  const [publishResult, setPublishResult] = useState(null);
-  const [isPublishLoading, setIsPublishLoading] = useState(false);
-  const [showPublishModal, setShowPublishModal] = useState(false);
+  const [decision, setDecision] = useState(null);
+  const [decisionNote, setDecisionNote] = useState('');
+  const [benchmarkState, setBenchmarkState] = useState({ pending: [], completed: [], tallies: {} });
 
-  // First run onboarding
-  const [showOnboarding, setShowOnboarding] = useState(false);
-
-  const readLedger = async () => {
-    const result = await invoke('getLedger');
-    if (!result || result.status !== 'SUCCESS') {
-      throw new Error(
-        (result && result.message) || 'getLedger did not return a ledger.',
-      );
-    }
-    return Array.isArray(result.facts) ? result.facts : [];
-  };
-
-  const loadAuditLog = async () => {
-    try {
-      const result = await invoke('getAuditLog');
-      if (!result || result.status !== 'SUCCESS') {
-        throw new Error(
-          (result && result.message) || 'getAuditLog did not return an audit log.',
-        );
+  const sourceCounts = React.useMemo(() => {
+    const counts = { seeded: 0, imported: 0, total: 0 };
+    for (const f of facts) {
+      counts.total++;
+      if (f.source_system === 'jira' || f.source_system === 'confluence') {
+        counts.imported++;
+      } else {
+        counts.seeded++;
       }
-      setAuditLog(Array.isArray(result.audits) ? result.audits : []);
-    } catch (error) {
-      console.warn('getAuditLog failed:', messageFor(error));
     }
-  };
-
-  const loadSourceCounts = async () => {
-    try {
-      const result = await invoke('getFactSourceCounts');
-      if (result && result.status === 'SUCCESS') {
-        setSourceCounts({
-          seeded: result.seeded || 0,
-          imported: result.imported || 0,
-          total: result.total || 0,
-        });
-      }
-    } catch (error) {
-      console.warn('getFactSourceCounts failed:', messageFor(error));
-    }
-  };
-
-  // Load once on mount so a page refresh shows whatever is already in storage.
-  useEffect(() => {
-    let active = true;
-
-    (async () => {
-      try {
-        const result = await invoke('getLedger');
-        if (!active) {
-          return;
-        }
-        if (!result || result.status !== 'SUCCESS') {
-          throw new Error(
-            (result && result.message) || 'getLedger did not return a ledger.',
-          );
-        }
-        const nextFacts = Array.isArray(result.facts) ? result.facts : [];
-        setFacts(nextFacts);
-        setMessage(
-          nextFacts.length > 0
-            ? {
-                appearance: 'information',
-                title: 'Ledger loaded',
-                text: `${nextFacts.length} fact${
-                  nextFacts.length === 1 ? '' : 's'
-                } loaded from storage.`,
-              }
-            : {
-                appearance: 'information',
-                title: 'Ledger is empty',
-                text: 'Click "Load demo scenario" to write the demo facts.',
-              },
-        );
-      } catch (error) {
-        if (!active) {
-          return;
-        }
-        setMessage({
-          appearance: 'error',
-          title: 'Could not load the ledger',
-          text: messageFor(error),
-        });
-      }
-    })();
-
-    loadAuditLog();
-    loadSourceCounts();
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (facts.length === 0 && !showOnboarding) {
-      setShowOnboarding(true);
-    }
+    return counts;
   }, [facts]);
 
-  const handleLoad = async () => {
-    setIsLoading(true);
-    setMessage(null);
-    setShowOnboarding(false);
-    try {
-      const loadResult = await invoke('loadDemoScenario');
-      if (!loadResult || loadResult.status !== 'SUCCESS') {
-        throw new Error(
-          (loadResult && loadResult.message) || 'loadDemoScenario did not complete.',
-        );
-      }
-      const nextFacts = await readLedger();
-      setFacts(nextFacts);
-      setHypotheses([]);
-      setEngineRun(null);
-      setProposalRun(null);
-      setPostmortem(null);
-      setDecision(null);
-      setDecisionNote('');
-      setMessage({
-        appearance: 'success',
-        title: 'Demo scenario loaded',
-        text: `Wrote ${loadResult.count} facts. The ledger now contains ${nextFacts.length}.`,
-      });
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Load failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleReset = async () => {
-    setIsLoading(true);
-    setMessage(null);
-    try {
-      const resetResult = await invoke('resetDemoData');
-      if (!resetResult || resetResult.status !== 'SUCCESS') {
-        throw new Error(
-          (resetResult && resetResult.message) || 'resetDemoData did not complete.',
-        );
-      }
-      const nextFacts = await readLedger();
-      setFacts(nextFacts);
-      setHypotheses([]);
-      setEngineRun(null);
-      setProposalRun(null);
-      setPostmortem(null);
-      setDecision(null);
-      setDecisionNote('');
-      setMessage({
-        appearance: 'success',
-        title: 'Demo data reset',
-        text: `Cleared ${resetResult.cleared} facts and the ledger index. The ledger now contains ${nextFacts.length}.`,
-      });
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Reset failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleImportJira = async () => {
-    if (!jiraProjectKey.trim()) {
-      setMessage({
-        appearance: 'error',
-        title: 'Project key required',
-        text: 'Enter a Jira project key (e.g., OPS, PROJ).',
-      });
-      return;
-    }
-    setIsImportLoading(true);
-    setMessage(null);
-    setImportResult(null);
-    try {
-      const result = await invoke('importJiraIssues', {
-        projectKey: jiraProjectKey.trim().toUpperCase(),
-        jql: jiraJql.trim() || undefined,
-        maxResults: Number(jiraMaxResults) || 50,
-      });
-      if (!result || result.status !== 'SUCCESS') {
-        throw new Error((result && result.message) || 'importJiraIssues did not complete.');
-      }
-      setImportResult({ type: 'jira', ...result });
-      await loadSourceCounts();
-      const nextFacts = await readLedger();
-      setFacts(nextFacts);
-      setMessage({
-        appearance: result.errors ? 'warning' : 'success',
-        title: 'Jira import complete',
-        text: `Imported ${result.imported} issue${result.imported === 1 ? '' : 's'} as facts.${result.errors ? ` ${result.errors.length} skipped.` : ''}`,
-      });
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Jira import failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsImportLoading(false);
-    }
-  };
-
-  const handleImportConfluence = async () => {
-    if (!confluencePageId.trim()) {
-      setMessage({
-        appearance: 'error',
-        title: 'Page ID required',
-        text: 'Enter a Confluence page ID (numeric, e.g., 123456).',
-      });
-      return;
-    }
-    setIsImportLoading(true);
-    setMessage(null);
-    setImportResult(null);
-    try {
-      const result = await invoke('importConfluenceRunbook', {
-        pageId: confluencePageId.trim(),
-      });
-      if (!result || result.status !== 'SUCCESS') {
-        throw new Error((result && result.message) || 'importConfluenceRunbook did not complete.');
-      }
-      setImportResult({ type: 'confluence', ...result });
-      await loadSourceCounts();
-      const nextFacts = await readLedger();
-      setFacts(nextFacts);
-      setMessage({
-        appearance: result.errors ? 'warning' : 'success',
-        title: 'Confluence import complete',
-        text: `Imported ${result.imported} runbook step${result.imported === 1 ? '' : 's'} as facts.${result.errors ? ` ${result.errors.length} skipped.` : ''}`,
-      });
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Confluence import failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsImportLoading(false);
-    }
-  };
-
-  const handleRunHypotheses = async () => {
-    setIsEngineLoading(true);
-    setMessage(null);
-    setEngineRun(null);
-    setProposalRun(null);
-    setPostmortem(null);
-    setDecision(null);
-    setDecisionNote('');
-    try {
-      const result = await invoke('generateHypotheses');
-      if (
-        !result ||
-        result.status !== 'SUCCESS' ||
-        !Array.isArray(result.hypotheses)
-      ) {
-        throw new Error(
-          (result && result.message) ||
-            'generateHypotheses did not return scored hypotheses.',
-        );
-      }
-
-      const run = {
-        source: result.source === 'llm' ? 'llm' : 'mock',
-        model: typeof result.model === 'string' ? result.model : null,
-        fallback_used: Boolean(result.fallback_used),
-        fallback_reason:
-          typeof result.fallback_reason === 'string'
-            ? result.fallback_reason
-            : null,
-      };
-
-      setHypotheses(result.hypotheses);
-      setEngineRun(run);
-      setMessage({
-        appearance: run.fallback_used ? 'warning' : 'success',
-        title: run.fallback_used
-          ? 'Hypotheses scored with fallback'
-          : 'Hypotheses scored',
-        text: `Scored ${result.hypotheses.length} hypotheses with ${sourceLabel(
-          run,
-        )}.`,
-      });
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Hypothesis engine failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsEngineLoading(false);
-    }
-  };
-
-  const handleGetProposal = async () => {
-    setIsProposalLoading(true);
-    setMessage(null);
-    setProposalRun(null);
-    setPostmortem(null);
-    setDecision(null);
-    setDecisionNote('');
-    try {
-      const result = await invoke('getProposal');
-      if (!result || result.status !== 'SUCCESS') {
-        throw new Error(
-          (result && result.message) || 'getProposal did not complete.',
-        );
-      }
-
-      setProposalRun(result);
-      setMessage({
-        appearance: result.proposal ? 'success' : 'warning',
-        title: result.proposal
-          ? 'Remediation proposal ready'
-          : result.needs_run
-          ? 'Run the Hypothesis Engine first'
-          : 'No proposal',
-        text: result.proposal
-          ? `Proposed ${result.proposal.action} for ${result.proposal.target}.`
-          : result.reason || 'No qualifying hypothesis.',
-      });
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Proposal failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsProposalLoading(false);
-    }
-  };
-
-  const handleDecision = async (value) => {
-    if (!proposalRun || !proposalRun.proposal) {
-      return;
-    }
-
-    setIsDecisionLoading(true);
-    setMessage(null);
-    try {
-      const result = await invoke('recordDecision', {
-        proposal_id: proposalRun.proposal.proposal_id,
-        decision: value,
-        note: decisionNote,
-      });
-      if (!result || result.status !== 'SUCCESS') {
-        throw new Error(
-          (result && result.message) || 'recordDecision did not complete.',
-        );
-      }
-
-      setDecision(value);
-      setPostmortem(null);
-      setMessage({
-        appearance: 'success',
-        title: `Proposal ${value === 'approve' ? 'approved' : 'rejected'}`,
-        text: `Audit record ${result.audit.audit_id} written.`,
-      });
-      await loadAuditLog();
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Decision failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsDecisionLoading(false);
-    }
-  };
-
-  const handleGeneratePostmortem = async () => {
-    setIsPostmortemLoading(true);
-    setMessage(null);
-    setPostmortem(null);
-    try {
-      const result = await invoke('getPostmortem');
-      if (!result || result.status !== 'SUCCESS') {
-        throw new Error(
-          (result && result.message) || 'getPostmortem did not complete.',
-        );
-      }
-
-      setPostmortem(result);
-      if (result.available) {
-        setMessage({
-          appearance: 'success',
-          title: 'Postmortem generated',
-          text: 'Generated from stored data only. No model call was made.',
-        });
-      }
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Postmortem failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsPostmortemLoading(false);
-    }
-  };
-
-  const handleOpenPublishModal = () => {
-    if (postmortem && postmortem.available && postmortem.markdown) {
-      setConfluencePageTitle(`Postmortem: ${new Date().toISOString().split('T')[0]}`);
-      setConfluenceSpaceKey('');
-      setPublishResult(null);
-      setShowPublishModal(true);
-    }
-  };
-
-  const handleClosePublishModal = () => {
-    setShowPublishModal(false);
-    setPublishResult(null);
-  };
-
-  const handlePublishToConfluence = async () => {
-    if (!confluenceSpaceKey.trim() || !confluencePageTitle.trim()) {
-      setMessage({
-        appearance: 'error',
-        title: 'Missing fields',
-        text: 'Both space key and page title are required.',
-      });
-      return;
-    }
-    if (!postmortem || !postmortem.available || !postmortem.markdown) {
-      setMessage({
-        appearance: 'error',
-        title: 'No postmortem',
-        text: 'Generate a postmortem first.',
-      });
-      return;
-    }
-    setIsPublishLoading(true);
-    setMessage(null);
-    setPublishResult(null);
-    try {
-      const result = await invoke('publishPostmortemToConfluence', {
-        spaceKey: confluenceSpaceKey.trim().toUpperCase(),
-        title: confluencePageTitle.trim(),
-        postmortemMarkdown: postmortem.markdown,
-      });
-      if (!result || result.status !== 'SUCCESS') {
-        throw new Error((result && result.message) || 'publishPostmortemToConfluence did not complete.');
-      }
-      setPublishResult(result);
-      setShowPublishModal(false);
-      setMessage({
-        appearance: 'success',
-        title: 'Published to Confluence',
-        text: `Page created: ${result.pageTitle}`,
-      });
-    } catch (error) {
-      setPublishResult({ status: 'ERROR', message: messageFor(error) });
-      setMessage({
-        appearance: 'error',
-        title: 'Publish failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsPublishLoading(false);
-    }
-  };
-
-  const handleRunBenchmark = async () => {
-    setIsBenchmarkLoading(true);
-    setBenchmarkResults([]);
-    setBenchmarkMetrics(null);
-    setMessage(null);
-
-    try {
-      let completed = [];
-      let merged = [];
-      let remaining = [];
-      let lastCount = -1;
-      let finished = false;
-
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const result = await invoke('runBenchmark', {
-          completed_scenario_ids: completed,
-        });
-        if (!result || result.status !== 'SUCCESS') {
-          throw new Error(
-            (result && result.message) || 'runBenchmark did not complete.',
-          );
-        }
-
-        merged = mergeBenchmarkResults(merged, result.results);
-        completed = Array.isArray(result.completed_scenario_ids)
-          ? result.completed_scenario_ids
-          : completed;
-        remaining = Array.isArray(result.remaining_scenario_ids)
-          ? result.remaining_scenario_ids
-          : [];
-
-        setBenchmarkResults(merged);
-        setBenchmarkMetrics(summarizeBenchmarkResults(merged));
-
-        if (result.done || remaining.length === 0) {
-          finished = true;
-          break;
-        }
-        if (merged.length <= lastCount) {
-          break;
-        }
-        lastCount = merged.length;
-      }
-
-      const metrics = summarizeBenchmarkResults(merged);
-      setBenchmarkMetrics(metrics);
-
-      if (finished) {
-        setBenchmarkTallies((previous) =>
-          updateBenchmarkTallies(previous, merged),
-        );
-      }
-
-      const notEvaluatedNote =
-        metrics.not_evaluated_count > 0
-          ? ` ${metrics.not_evaluated_count} scenario(s) were not evaluated because the LLM fell back to the deterministic mock.`
-          : '';
-      setMessage({
-        appearance: finished
-          ? metrics.error_count > 0 || metrics.not_evaluated_count > 0
-            ? 'warning'
-            : 'success'
-          : 'warning',
-        title: finished ? 'Benchmark complete' : 'Benchmark incomplete',
-        text: finished
-          ? `${metrics.passed_count}/${metrics.evaluated_scenario_count} evaluated scenarios passed.${notEvaluatedNote} ${BENCHMARK_LABEL}.`
-          : `${remaining.length} scenario(s) still pending. Click Run Benchmark to start a fresh run. ${BENCHMARK_LABEL}.`,
-      });
-    } catch (error) {
-      setMessage({
-        appearance: 'error',
-        title: 'Benchmark failed',
-        text: messageFor(error),
-      });
-    } finally {
-      setIsBenchmarkLoading(false);
-    }
-  };
-
-  const isBusy =
-    isLoading ||
+  const isLoading =
     isEngineLoading ||
     isProposalLoading ||
     isDecisionLoading ||
@@ -1050,6 +223,39 @@ const App = () => {
     isBenchmarkLoading ||
     isImportLoading ||
     isPublishLoading;
+
+  const [active, setActive] = useState(true);
+
+  useEffect(() => {
+    setActive(true);
+    return () => setActive(false);
+  }, []);
+
+  useEffect(() => {
+    if (active) {
+      invoke('getAuditLog').then((result) => {
+        if (result.status === 'SUCCESS' && Array.isArray(result.audits)) {
+          setAuditLog(result.audits);
+        }
+      });
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (active) {
+      handleLoadPostmortem();
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (active) {
+      invoke('getLedger').then((result) => {
+        if (result.status === 'SUCCESS' && Array.isArray(result.facts)) {
+          setFacts(result.facts);
+        }
+      });
+    }
+  }, [active]);
 
   return (
     <>
@@ -1238,9 +444,9 @@ const App = () => {
             </Stack>
           </TabPanel>
 
-          {/* Evidence Tab - Facts table */}
+          {/* Evidence Tab */}
           <TabPanel>
-            <Stack space="space.200">
+            <Stack space="space.300">
               <Box>
                 <Inline alignBlock="center" space="space.300">
                   <Strong>Sentinel Facts</Strong>
@@ -1250,10 +456,18 @@ const App = () => {
                 </Inline>
               </Box>
               <DynamicTable
-                caption="Sentinel facts"
+                caption="Fact Ledger"
                 head={TABLE_HEAD}
-                rows={toRows(facts)}
-                isLoading={isLoading}
+                rows={facts.map((f) => ({
+                  key: f.fact_id,
+                  cells: [
+                    { key: `${f.fact_id}:type`, content: f.type },
+                    { key: `${f.fact_id}:summary`, content: f.summary, shouldTruncate: true },
+                    { key: `${f.fact_id}:weight`, content: String(f.weight) },
+                    { key: `${f.fact_id}:cluster`, content: f.cluster },
+                    { key: `${f.fact_id}:environment`, content: f.environment },
+                  ],
+                }))}
                 emptyView={
                   <>
                     <Text>No facts loaded yet.</Text>
@@ -1266,51 +480,51 @@ const App = () => {
 
           {/* Hypotheses Tab */}
           <TabPanel>
-            <Stack space="space.200">
+            <Stack space="space.300">
               <Box>
-                <Strong>Hypothesis Engine</Strong>
-                <Text>
-                  Generates hypotheses with Forge LLM when available, then scores them
-                  deterministically against the ledger. If the model is unavailable or
-                  returns unusable JSON, this run falls back to the deterministic mock.
-                  Citations to facts that do not exist are rejected as hallucinations.
-                </Text>
-                <Inline space="space.200">
-                  <Button
-                    appearance="primary"
-                    onClick={handleRunHypotheses}
-                    isDisabled={isBusy}
-                  >
-                    Run Hypothesis Engine
-                  </Button>
-                  {isEngineLoading && <Text>Generating and scoring hypotheses…</Text>}
+                <Inline alignBlock="center" space="space.300">
+                  <Strong>Scored Hypotheses</Strong>
+                  {engineRun && (
+                    <Inline alignBlock="center" space="space.100">
+                      <Text>Run source:</Text>
+                      <SourceBadge source={engineRun.source} fallback={engineRun.fallback_used} />
+                      {engineRun.source === 'llm' && engineRun.model && (
+                        <Text color="color.text.subtle">({engineRun.model})</Text>
+                      )}
+                    </Inline>
+                  )}
                 </Inline>
-                {engineRun && (
-                  <Inline space="space.200" alignBlock="center">
-                    <Text>Source:</Text>
-                    <SourceBadge source={engineRun.source} fallback={engineRun.fallback_used} />
-                    {engineRun.source === 'llm' && engineRun.model && (
-                      <Text color="color.text.subtle">({engineRun.model})</Text>
-                    )}
-                  </Inline>
-                )}
-                {engineRun && engineRun.fallback_used && (
-                  <SectionMessage appearance="warning" title="LLM fallback used">
-                    <Text>
-                      {`This run used the deterministic mock instead of Forge LLM.${
-                        engineRun.fallback_reason
-                          ? ` Reason: ${engineRun.fallback_reason}`
-                          : ''
-                      }`}
-                    </Text>
-                  </SectionMessage>
-                )}
               </Box>
               <DynamicTable
-                caption="Scored hypotheses"
+                caption="Hypothesis Rankings"
                 head={HYPOTHESIS_TABLE_HEAD}
-                rows={toHypothesisRows(hypotheses)}
-                isLoading={isEngineLoading}
+                rows={hypotheses.map((h) => ({
+                  key: h.id || `hyp:${h.hypothesis}`,
+                  cells: [
+                    { key: `${h.id || h.hypothesis}:rank`, content: String(h.rank) },
+                    { key: `${h.id || h.hypothesis}:hypothesis`, content: h.hypothesis },
+                    { key: `${h.id || h.hypothesis}:confidence`, content: typeof h.confidence === 'number' ? h.confidence.toFixed(2) : 'n/a' },
+                    { key: `${h.id || h.hypothesis}:corroboration`, content: String(h.corroboration) },
+                    { key: `${h.id || h.hypothesis}:status`, content: (
+                      <Lozenge appearance={
+                        h.insufficient_evidence ? 'warning' :
+                        h.confidence >= 0.7 ? 'success' :
+                        h.confidence >= 0.4 ? 'information' : 'default'
+                      }>
+                        {h.insufficient_evidence ? 'Insufficient Evidence' :
+                         h.confidence >= 0.7 ? 'High Confidence' :
+                         h.confidence >= 0.4 ? 'Moderate' : 'Low Confidence'}
+                      </Lozenge>
+                    )},
+                    {
+                      key: `${h.id || h.hypothesis}:evidence`,
+                      content: Array.isArray(h.citations) && h.citations.length > 0
+                        ? h.citations.map((c) => `${c.fact_id} (${c.stance})`).join('; ')
+                        : 'none',
+                      shouldTruncate: true,
+                    },
+                  ],
+                }))}
                 emptyView={
                   <>
                     <Text>No hypotheses scored yet.</Text>
@@ -1323,70 +537,22 @@ const App = () => {
 
           {/* Proposal Tab */}
           <TabPanel>
-            <Stack space="space.200">
-              <Box>
-                <Strong>Remediation Proposal</Strong>
-                <Text>
-                  Builds a human-executed proposal from the top-ranked hypothesis. The app
-                  does not perform rollbacks or restarts; it records the decision in an
-                  audit log.
-                </Text>
-                <Inline space="space.200">
-                  <Button
-                    appearance="primary"
-                    onClick={handleGetProposal}
-                    isDisabled={isBusy}
-                  >
-                    Get Remediation Proposal
-                  </Button>
-                  {isProposalLoading && <Text>Building proposal…</Text>}
-                </Inline>
-              </Box>
-
-              {proposalRun && !proposalRun.proposal && (
-                <SectionMessage
-                  appearance="warning"
-                  title={
-                    proposalRun.needs_run
-                      ? 'Run the Hypothesis Engine first'
-                      : 'No proposal'
-                  }
-                >
-                  <Text>{proposalRun.reason || 'insufficient evidence'}</Text>
-                </SectionMessage>
-              )}
-
-              {proposalRun && proposalRun.proposal && (
-                <SectionMessage appearance="information" title="Remediation Proposal">
-                  <Stack space="space.100">
-                    <Inline space="space.300" alignBlock="center">
-                      <Text>
-                        Action: <Strong>{proposalRun.proposal.action || 'unknown'}</Strong>
-                      </Text>
-                      <Text>
-                        Target: <Strong>{proposalRun.proposal.target || 'unknown'}</Strong>
-                      </Text>
-                      <Text>
-                        Confidence:
-                        <ConfidenceLozenge
-                          confidence={
-                            proposalRun.top_hypothesis
-                              ? proposalRun.top_hypothesis.confidence
-                              : 0
-                          }
-                        />
-                      </Text>
-                    </Inline>
-                    <Inline space="space.300" alignBlock="center">
-                      <Text>
-                        Run source: <SourceBadge source={proposalRun.source} fallback={proposalRun.fallback_used} />
+            <Stack space="space.300">
+              {proposalRun && proposalRun.top_hypothesis ? (
+                <>
+                  <Box>
+                    <Inline alignBlock="center" space="space.300">
+                      <Strong>Remediation Proposal</Strong>
+                      <Inline alignBlock="center" space="space.100">
+                        <Text>Run source: </Text>
+                        <SourceBadge source={proposalRun.source} fallback={proposalRun.fallback_used} />
                         {proposalRun.source === 'llm' && proposalRun.model && (
                           <Text color="color.text.subtle">({proposalRun.model})</Text>
                         )}
-                      </Text>
+                      </Inline>
                       {proposalRun.fallback_used && (
                         <Text color="color.text.subtle">
-                          Fallback reason: {proposalRun.fallback_reason || 'unknown'}
+                           Fallback reason: {proposalRun.fallback_reason || 'unknown'}
                         </Text>
                       )}
                     </Inline>
@@ -1394,13 +560,23 @@ const App = () => {
                       <Text color="color.text.subtle">Run scored at: {proposalRun.run_created_at}</Text>
                     )}
                     <Text>
-                      {proposalRun.top_hypothesis
-                        ? proposalRun.top_hypothesis.summary
-                        : ''}
+                      {proposalRun.top_hypothesis.insufficient_evidence
+                        ? 'Top hypothesis has insufficient evidence — no automated proposal generated.'
+                        : 'Based on the highest-confidence hypothesis, Sentinel proposes a rollback action.'
+                      }
                     </Text>
-                    <Text>Evidence cited:</Text>
+                  </Box>
+
+                  <Box>
+                    <Strong>Top Hypothesis (Rank {proposalRun.top_hypothesis.rank})</Strong>
+                    <Text>{proposalRun.top_hypothesis.hypothesis}</Text>
+                    <Text>Confidence: <ConfidenceLozenge confidence={proposalRun.top_hypothesis.confidence} /></Text>
+                    <Text>Corroboration: {proposalRun.top_hypothesis.corroboration}</Text>
+                  </Box>
+
+                  <Box>
+                    <Strong>Evidence Cited</Strong>
                     <DynamicTable
-                      caption="Proposal evidence"
                       head={EVIDENCE_HEAD}
                       rows={evidenceRows(
                         proposalRun.top_hypothesis
@@ -1437,7 +613,7 @@ const App = () => {
                     />
                     <Inline space="space.200">
                       <Button
-                        appearance="primary"
+                        appearance="success"
                         onClick={() => handleDecision('approve')}
                         isDisabled={decision !== null || isDecisionLoading}
                       >
@@ -1451,16 +627,32 @@ const App = () => {
                         Reject
                       </Button>
                     </Inline>
-                    {decision && <Text>{`Decision recorded: ${decision}`}</Text>}
-                  </Stack>
-                </SectionMessage>
+                    {decision && (
+                      <SectionMessage
+                        appearance={decision === 'approve' ? 'success' : 'error'}
+                        title={decision === 'approve' ? 'Proposal approved' : 'Proposal rejected'}
+                      >
+                        <Text>
+                          {decision === 'approve'
+                            ? 'Proposal recorded in audit log. Ready for execution.'
+                            : 'Proposal rejected. No audit entry created for this run.'}
+                        </Text>
+                      </SectionMessage>
+                    )}
+                  </Box>
+                </>
+              ) : (
+                <Box>
+                  <Text>No proposal available.</Text>
+                  <Text color="color.text.subtle">Run the Hypothesis Engine first, then load the proposal.</Text>
+                </Box>
               )}
             </Stack>
           </TabPanel>
 
           {/* Audit Tab */}
           <TabPanel>
-            <Stack space="space.200">
+            <Stack space="space.300">
               <Box>
                 <Strong>Audit Log</Strong>
                 <Text color="color.text.subtle">
@@ -1469,10 +661,24 @@ const App = () => {
                 </Text>
               </Box>
               <DynamicTable
-                caption="Audit log"
+                caption="Audit Records"
                 head={AUDIT_HEAD}
-                rows={auditRows(auditLog)}
-                isLoading={isDecisionLoading}
+                rows={auditLog.map((a) => ({
+                  key: a.audit_id,
+                  cells: [
+                    { key: `${a.audit_id}:decision`, content: (
+                      <Lozenge appearance={a.decision === 'approve' ? 'success' : 'danger'}>
+                        {a.decision}
+                      </Lozenge>
+                    )},
+                    { key: `${a.audit_id}:proposal`, content: a.proposal?.top_hypothesis?.hypothesis || 'unknown' },
+                    { key: `${a.audit_id}:confidence`, content: a.proposal?.top_hypothesis?.confidence ? a.proposal.top_hypothesis.confidence.toFixed(2) : 'n/a' },
+                    { key: `${a.audit_id}:corroboration`, content: String(a.proposal?.top_hypothesis?.corroboration || 0) },
+                    { key: `${a.audit_id}:note`, content: a.note || '—', shouldTruncate: true },
+                    { key: `${a.audit_id}:decided_by`, content: a.decided_by },
+                    { key: `${a.audit_id}:decided_at`, content: a.decided_at },
+                  ],
+                }))}
                 emptyView={
                   <>
                     <Text>No decisions recorded yet.</Text>
@@ -1485,40 +691,23 @@ const App = () => {
 
           {/* Postmortem Tab */}
           <TabPanel>
-            <Stack space="space.200">
+            <Stack space="space.300">
               <Box>
-                <Strong>Postmortem</Strong>
-                <Text>
-                  Generates a Markdown postmortem from the stored scored run, the latest
-                  proposal, and the audit log. No model call is made. After generating,
-                  you can publish it to a Confluence space.
-                </Text>
-                <Inline space="space.200">
-                  <Button
-                    appearance="primary"
-                    onClick={handleGeneratePostmortem}
-                    isDisabled={isBusy}
-                  >
-                    Generate Postmortem
-                  </Button>
-                  {isPostmortemLoading && <Text>Generating postmortem…</Text>}
+                <Inline alignBlock="center" space="space.300">
+                  <Strong>Postmortem</Strong>
+                  {postmortem && postmortem.available && (
+                    <Inline space="space.200">
+                      <Button
+                        appearance="primary"
+                        onClick={() => setShowPublishModal(true)}
+                        isDisabled={isPublishLoading}
+                      >
+                        Publish to Confluence
+                      </Button>
+                    </Inline>
+                  )}
                 </Inline>
               </Box>
-
-              {postmortem && postmortem.available && (
-                <Stack space="space.200">
-                  <CodeBlock text={postmortem.markdown} language="text" />
-                  <Inline space="space.200">
-                    <Button
-                      appearance="secondary"
-                      onClick={handleOpenPublishModal}
-                      isDisabled={isBusy}
-                    >
-                      Publish to Confluence
-                    </Button>
-                  </Inline>
-                </Stack>
-              )}
 
               {postmortem && !postmortem.available && (
                 <SectionMessage appearance="warning" title="No postmortem available">
@@ -1581,91 +770,143 @@ const App = () => {
                   </Stack>
                 </SectionMessage>
               )}
+
+              {postmortem && postmortem.available && (
+                <Box>
+                  <Strong>Markdown Export</Strong>
+                  <CodeBlock text={postmortem.markdown} language="text" />
+                </Box>
+              )}
             </Stack>
           </TabPanel>
 
           {/* Benchmark Tab */}
           <TabPanel>
-            <Stack space="space.200">
+            <Stack space="space.300">
               <Box>
-                <Strong>Benchmark</Strong>
-                <Text>
-                  Runs five synthetic scenarios authored by the developer and compares
-                  the predicted cause with the known ground truth. These are evaluation
-                  scenarios, not production incidents, and benchmark runs never write to
-                  the ledger, proposal store, or audit log. A scenario that falls back to
-                  the deterministic mock is shown as not evaluated and excluded from
-                  accuracy.
-                </Text>
-                <Inline space="space.200">
-                  <Button
-                    appearance="primary"
-                    onClick={handleRunBenchmark}
-                    isDisabled={isBusy}
-                  >
-                    Run Benchmark
-                  </Button>
-                  {isBenchmarkLoading && <Text>Running synthetic scenarios…</Text>}
+                <Inline alignBlock="center" space="space.300">
+                  <Strong>Benchmark</Strong>
+                  <Text color="color.text.subtle">Label: {BENCHMARK_LABEL}.</Text>
                 </Inline>
               </Box>
 
               {benchmarkMetrics && (
-                <Stack space="space.100">
-                  <Box>
-                    <Strong>Summary Metrics</Strong>
-                    <Inline space="space.400" wrap>
-                      <Box>
-                        <Text weight="bold">Top-1 accuracy</Text>
-                        <Text>{formatAccuracy(benchmarkMetrics.top1_accuracy)} ({benchmarkMetrics.top1_correct_count}/{benchmarkMetrics.cause_scenario_count})</Text>
-                      </Box>
-                      <Box>
-                        <Text weight="bold">Top-3 accuracy</Text>
-                        <Text>{formatAccuracy(benchmarkMetrics.top3_accuracy)} ({benchmarkMetrics.top3_correct_count}/{benchmarkMetrics.cause_scenario_count})</Text>
-                      </Box>
-                      <Box>
-                        <Text weight="bold">Abstention correctness</Text>
-                        <Text>{formatAccuracy(benchmarkMetrics.abstention_correctness)} ({benchmarkMetrics.abstention_correct_count}/{benchmarkMetrics.abstain_scenario_count})</Text>
-                      </Box>
-                    </Inline>
-                    <Inline space="space.400" wrap>
-                      <Box>
-                        <Text weight="bold">Scenarios evaluated</Text>
-                        <Text>{benchmarkMetrics.evaluated_scenario_count}/{benchmarkMetrics.scenario_count}</Text>
-                      </Box>
-                      <Box>
-                        <Text weight="bold">Scenarios passed</Text>
-                        <Text>{benchmarkMetrics.passed_count}/{benchmarkMetrics.evaluated_scenario_count}</Text>
-                      </Box>
-                      <Box>
-                        <Text weight="bold">Benchmark runs</Text>
-                        <Text>{benchmarkTallies.runs}</Text>
-                      </Box>
-                    </Inline>
-                    {benchmarkMetrics.not_evaluated_count > 0 && (
-                      <Text color="color.text.subtle">
-                        Not evaluated (mock fallback): {benchmarkMetrics.not_evaluated_count}
-                      </Text>
-                    )}
-                    <Inline space="space.400" wrap>
-                      <Box>
-                        <Text weight="bold">Hallucinated citations blocked</Text>
-                        <Text>{benchmarkMetrics.hallucinated_citations_blocked}</Text>
-                      </Box>
-                      <Box>
-                        <Text weight="bold">Remediation citations blocked</Text>
-                        <Text>{benchmarkMetrics.remediation_citations_blocked}</Text>
-                      </Box>
-                    </Inline>
-                    <Text color="color.text.subtle">Label: {BENCHMARK_LABEL}.</Text>
-                  </Box>
-                </Stack>
+                <Box>
+                  <Strong>Aggregate Metrics</Strong>
+                  <Inline space="space.300">
+                    <Box>
+                      <Text weight="bold">Accuracy (top-1)</Text>
+                      <Text>{benchmarkMetrics.top1_accuracy !== null ? (benchmarkMetrics.top1_accuracy * 100).toFixed(1) + '%' : 'n/a'}</Text>
+                    </Box>
+                    <Box>
+                      <Text weight="bold">Accuracy (top-3)</Text>
+                      <Text>{benchmarkMetrics.top3_accuracy !== null ? (benchmarkMetrics.top3_accuracy * 100).toFixed(1) + '%' : 'n/a'}</Text>
+                    </Box>
+                    <Box>
+                      <Text weight="bold">Abstention Rate</Text>
+                      <Text>{benchmarkMetrics.abstention_rate !== null ? (benchmarkMetrics.abstention_rate * 100).toFixed(1) + '%' : 'n/a'}</Text>
+                    </Box>
+                  </Inline>
+                  <Inline space="space.300">
+                    <Box>
+                      <Text weight="bold">Evaluated</Text>
+                      <Text>{benchmarkMetrics.evaluated_scenario_count}</Text>
+                    </Box>
+                    <Box>
+                      <Text weight="bold">Passed</Text>
+                      <Text>{benchmarkMetrics.passed_count}</Text>
+                    </Box>
+                    <Box>
+                      <Text weight="bold">Failed</Text>
+                      <Text>{benchmarkMetrics.failed_count}</Text>
+                    </Box>
+                    <Box>
+                      <Text weight="bold">Errors</Text>
+                      <Text>{benchmarkMetrics.error_count}</Text>
+                    </Box>
+                    <Box>
+                      <Text weight="bold">Remediation Citations Blocked</Text>
+                      <Text>{benchmarkMetrics.remediation_citations_blocked}</Text>
+                    </Box>
+                  </Inline>
+                  {benchmarkMetrics.not_evaluated_count > 0 && (
+                    <Text color="color.text.subtle">
+                       Not evaluated (mock fallback): {benchmarkMetrics.not_evaluated_count}
+                    </Text>
+                  )}
+                </Box>
               )}
 
+              <Inline space="space.200">
+                <Button
+                  appearance="primary"
+                  onClick={handleRunBenchmark}
+                  isDisabled={isBenchmarkLoading}
+                >
+                  {isBenchmarkLoading ? 'Running…' : 'Run Benchmark'}
+                </Button>
+                <Button
+                  appearance="link"
+                  onClick={handleResetBenchmark}
+                  isDisabled={isBenchmarkLoading}
+                >
+                  Reset
+                </Button>
+              </Inline>
+
               <DynamicTable
-                caption={`Benchmark results (${BENCHMARK_LABEL})`}
-                head={BENCHMARK_HEAD}
-                rows={benchmarkRows(benchmarkResults, benchmarkTallies)}
-                isLoading={isBenchmarkLoading}
+                caption="Scenario Results"
+                head={{
+                  cells: [
+                    { key: 'scenario', content: 'Scenario', isSortable: true },
+                    { key: 'source', content: 'Source', isSortable: true },
+                    { key: 'expected', content: 'Expected', isSortable: true },
+                    { key: 'predicted', content: 'Predicted', isSortable: true },
+                    { key: 'confidence', content: 'Confidence', isSortable: true },
+                    { key: 'result', content: 'Result', isSortable: true },
+                    { key: 'tally', content: 'Tally', isSortable: true },
+                  ],
+                }}
+                rows={benchmarkResults.map((r, i) => {
+                  const sourceLabel = r.source === 'llm' ? 'LLM' : 'Mock (fallback)';
+                  const evaluated = r.predicted_label !== 'not_evaluated' && !r.error;
+                  const passed = evaluated ? r.predicted_label === r.expected_label : false;
+                  return {
+                    key: `benchmark:${r.scenario_id ?? i}`,
+                    cells: [
+                      { key: `benchmark:${i}:scenario`, content: r.scenario_id },
+                      { key: `benchmark:${i}:source`, content: sourceLabel },
+                      { key: `benchmark:${i}:expected`, content: r.expected_label },
+                      {
+                        key: `benchmark:${i}:predicted`,
+                        content: r.error
+                          ? `${r.predicted_label} (${r.error})`
+                          : r.predicted_label,
+                      },
+                      {
+                        key: `benchmark:${i}:confidence`,
+                        content:
+                          typeof r.confidence === 'number'
+                            ? r.confidence.toFixed(2)
+                            : 'n/a',
+                      },
+                      {
+                        key: `benchmark:${i}:result`,
+                        content: evaluated ? (
+                          <Lozenge appearance={passed ? 'success' : 'removed'}>
+                            {passed ? 'Pass' : 'Fail'}
+                          </Lozenge>
+                        ) : (
+                          <Lozenge appearance="default">Not evaluated</Lozenge>
+                        ),
+                      },
+                      {
+                        key: `benchmark:${i}:tally`,
+                        content: benchmarkTallyLabel(benchmarkState.tallies, r.scenario_id),
+                      },
+                    ],
+                  };
+                })}
                 emptyView={
                   <>
                     <Text>No benchmark results yet.</Text>
@@ -1681,8 +922,421 @@ const App = () => {
   );
 };
 
-ForgeReconciler.render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+// Handlers
+async function handleLoad() {
+  setIsBusy(true);
+  setMessage(null);
+  try {
+    const result = await invoke('loadDemoScenario');
+    if (result.status === 'SUCCESS') {
+      const nextFacts = Array.isArray(result.facts) ? result.facts : [];
+      setFacts(nextFacts);
+      setMessage(
+        nextFacts.length > 0
+          ? {
+              appearance: 'information',
+              title: 'Ledger loaded',
+              text: `${nextFacts.length} fact${
+                nextFacts.length === 1 ? '' : 's'
+              } loaded from storage.`,
+            }
+          : {
+              appearance: 'information',
+              title: 'Ledger is empty',
+              text: 'Click "Load demo scenario" to write the demo facts.',
+            },
+      );
+    } else {
+      throw new Error(result.message || 'loadDemoScenario failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setMessage({
+      appearance: 'error',
+      title: 'Could not load the ledger',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsBusy(false);
+  }
+}
+
+async function handleReset() {
+  setIsBusy(true);
+  setMessage(null);
+  try {
+    const result = await invoke('resetDemoData');
+    if (result.status === 'SUCCESS') {
+      setFacts([]);
+      setHypotheses([]);
+      setEngineRun(null);
+      setProposalRun(null);
+      setAuditLog([]);
+      setPostmortem(null);
+      setMessage({
+        appearance: 'success',
+        title: 'Demo data reset',
+        text: 'All facts and runs cleared. Click "Load demo scenario" to start fresh.',
+      });
+    } else {
+      throw new Error(result.message || 'resetDemoData failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setMessage({
+      appearance: 'error',
+      title: 'Could not reset demo data',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsBusy(false);
+  }
+}
+
+async function handleRunEngine() {
+  setIsEngineLoading(true);
+  setMessage(null);
+  try {
+    const result = await invoke('generateHypotheses');
+    if (result.status === 'SUCCESS') {
+      const nextHypotheses = Array.isArray(result.hypotheses) ? result.hypotheses : [];
+      setHypotheses(nextHypotheses);
+      setEngineRun(result.run);
+      setMessage(
+        nextHypotheses.length > 0
+          ? {
+              appearance: result.run.fallback_used ? 'warning' : 'success',
+              title: 'Hypotheses generated',
+              text: `${nextHypotheses.length} hypotheses scored (${result.run.source}${result.run.fallback_used ? ' (fallback)' : ''}).`,
+            }
+          : {
+              appearance: 'warning',
+              title: 'No hypotheses generated',
+              text: 'The ledger may be empty. Load the demo scenario first.',
+            },
+      );
+    } else {
+      throw new Error(result.message || 'generateHypotheses failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setMessage({
+      appearance: 'error',
+      title: 'Could not generate hypotheses',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsEngineLoading(false);
+  }
+}
+
+async function handleLoadProposal() {
+  setIsProposalLoading(true);
+  setMessage(null);
+  try {
+    const result = await invoke('getProposal');
+    if (result.status === 'SUCCESS') {
+      if (result.proposal) {
+        setProposalRun(result);
+        setMessage({
+          appearance: 'success',
+          title: 'Proposal loaded',
+          text: 'Top hypothesis selected. Review the remediation proposal below.',
+        });
+      } else if (result.needs_run) {
+        setMessage({
+          appearance: 'warning',
+          title: 'No stored run',
+          text: 'Run the Hypothesis Engine first to generate a proposal.',
+        });
+      } else {
+        setMessage({
+          appearance: 'warning',
+          title: 'No qualifying hypothesis',
+          text: 'The stored run has no hypothesis with sufficient evidence for a proposal.',
+        });
+      }
+    } else {
+      throw new Error(result.message || 'getProposal failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setMessage({
+      appearance: 'error',
+      title: 'Could not load proposal',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsProposalLoading(false);
+  }
+}
+
+async function handleDecision(decisionValue) {
+  setIsDecisionLoading(true);
+  setMessage(null);
+  try {
+    const result = await invoke('createAuditRecord', {
+      decision: decisionValue,
+      note: decisionNote || null,
+    });
+    if (result.status === 'SUCCESS') {
+      setDecision(decisionValue);
+      setAuditLog((prev) => [result.audit, ...prev]);
+      setMessage({
+        appearance: 'success',
+        title: `Proposal ${decisionValue}d`,
+        text: `Audit entry created (${result.audit.audit_id}).`,
+      });
+    } else {
+      throw new Error(result.message || 'createAuditRecord failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setMessage({
+      appearance: 'error',
+      title: `Could not ${decisionValue} proposal`,
+      text: messageFor(error),
+    });
+  } finally {
+    setIsDecisionLoading(false);
+  }
+}
+
+async function handleLoadPostmortem() {
+  setIsPostmortemLoading(true);
+  setMessage(null);
+  try {
+    const result = await invoke('getPostmortem');
+    if (result.status === 'SUCCESS') {
+      setPostmortem(result);
+      if (!result.available) {
+        setMessage({
+          appearance: 'warning',
+          title: 'No postmortem available',
+          text: result.reason || 'Run the Hypothesis Engine first to generate a postmortem.',
+        });
+      } else {
+        setMessage({
+          appearance: 'success',
+          title: 'Postmortem loaded',
+          text: 'Markdown generated. Use "Publish to Confluence" to create a page.',
+        });
+      }
+    } else {
+      throw new Error(result.message || 'getPostmortem failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setMessage({
+      appearance: 'error',
+      title: 'Could not load postmortem',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsPostmortemLoading(false);
+  }
+}
+
+async function handleRunBenchmark() {
+  setIsBenchmarkLoading(true);
+  setMessage(null);
+  try {
+    const result = await invoke('runBenchmark');
+    if (result.status === 'SUCCESS') {
+      const merged = mergeBenchmarkResults(benchmarkResults, result.results || []);
+      const updatedTallies = updateBenchmarkTallies(benchmarkState.tallies, result.results || []);
+      setBenchmarkResults(merged);
+      setBenchmarkState({
+        pending: result.remaining_scenario_ids || [],
+        completed: merged.filter((r) => r.predicted_label !== 'not_evaluated' && !r.error).map((r) => r.scenario_id),
+        tallies: updatedTallies,
+      });
+      setBenchmarkMetrics(summarizeBenchmarkResults(merged, updatedTallies));
+      if (result.done) {
+        setMessage({
+          appearance: 'success',
+          title: 'Benchmark complete',
+          text: `All scenarios evaluated. ${merged.length} results stored.`,
+        });
+      } else {
+        setMessage({
+          appearance: 'information',
+          title: 'Benchmark progress',
+          text: `${result.remaining_scenario_ids?.length ?? 0} scenario(s) remaining. Click "Run Benchmark" to continue.`,
+        });
+      }
+    } else {
+      throw new Error(result.message || 'runBenchmark failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setMessage({
+      appearance: 'error',
+      title: 'Could not run benchmark',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsBenchmarkLoading(false);
+  }
+}
+
+function mergeBenchmarkResults(existing, incoming) {
+  const byScenario = new Map();
+  for (const result of Array.isArray(existing) ? existing : []) {
+    if (result && typeof result.scenario_id === 'string') {
+      byScenario.set(result.scenario_id, result);
+    }
+  }
+  for (const result of Array.isArray(incoming) ? incoming : []) {
+    if (result && typeof result.scenario_id === 'string') {
+      byScenario.set(result.scenario_id, result);
+    }
+  }
+  return Array.from(byScenario.values());
+}
+
+async function handleResetBenchmark() {
+  setIsBenchmarkLoading(true);
+  setMessage(null);
+  try {
+    setBenchmarkResults([]);
+    setBenchmarkState({ pending: [], completed: [], tallies: {} });
+    setBenchmarkMetrics(null);
+    setMessage({
+      appearance: 'success',
+      title: 'Benchmark reset',
+      text: 'All results cleared. Click "Run Benchmark" to start fresh.',
+    });
+  } finally {
+    setIsBenchmarkLoading(false);
+  }
+}
+
+async function handleImportJira() {
+  setIsImportLoading(true);
+  setImportResult(null);
+  setMessage(null);
+  try {
+    const result = await invoke('importJiraIssues', {
+      projectKey: jiraProjectKey,
+      jql: jiraJql || undefined,
+      maxResults: parseInt(jiraMaxResults, 10) || 50,
+    });
+    setImportResult(result);
+    if (result.status === 'SUCCESS') {
+      const updated = Array.isArray(result.facts) ? [...facts, ...result.facts] : facts;
+      setFacts(updated);
+      setMessage({
+        appearance: 'success',
+        title: `Imported ${result.imported} fact(s) from Jira`,
+        text: result.message || '',
+      });
+    } else {
+      throw new Error(result.message || 'importJiraIssues failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setImportResult({ status: 'ERROR', message: messageFor(error), imported: 0, type: 'jira' });
+    setMessage({
+      appearance: 'error',
+      title: 'Jira import failed',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsImportLoading(false);
+  }
+}
+
+async function handleImportConfluence() {
+  setIsImportLoading(true);
+  setImportResult(null);
+  setMessage(null);
+  try {
+    const result = await invoke('importConfluenceRunbook', {
+      pageId: confluencePageId,
+    });
+    setImportResult(result);
+    if (result.status === 'SUCCESS') {
+      const updated = Array.isArray(result.facts) ? [...facts, ...result.facts] : facts;
+      setFacts(updated);
+      setMessage({
+        appearance: 'success',
+        title: `Imported ${result.imported} fact(s) from Confluence`,
+        text: result.message || '',
+      });
+    } else {
+      throw new Error(result.message || 'importConfluenceRunbook failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setImportResult({ status: 'ERROR', message: messageFor(error), imported: 0, type: 'confluence' });
+    setMessage({
+      appearance: 'error',
+      title: 'Confluence import failed',
+      text: messageFor(error),
+    });
+  } finally {
+    setIsImportLoading(false);
+  }
+}
+
+async function handlePublishToConfluence() {
+  setIsPublishLoading(true);
+  setPublishResult(null);
+  try {
+    const result = await invoke('publishPostmortemToConfluence', {
+      spaceKey: confluenceSpaceKey,
+      pageTitle: confluencePageTitle,
+    });
+    setPublishResult(result);
+    if (result.status === 'SUCCESS') {
+      setMessage({
+        appearance: 'success',
+        title: 'Published to Confluence',
+        text: `Page created: ${result.pageTitle}`,
+      });
+    } else {
+      throw new Error(result.message || 'publishPostmortemToConfluence failed');
+    }
+  } catch (error) {
+    if (!active) {
+      return;
+    }
+    setPublishResult({ status: 'ERROR', message: messageFor(error) });
+  } finally {
+    setIsPublishLoading(false);
+  }
+}
+
+function handleClosePublishModal() {
+  setShowPublishModal(false);
+  setPublishResult(null);
+}
+
+function handleLoadAuditLog() {
+  // Triggered by tab selection via effect
+}
+
+export const render = () => {
+  return <App />;
+};
+
+export const handler = render;
