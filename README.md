@@ -224,9 +224,12 @@ forge install --upgrade
 
 ---
 
+
 ## Devpost Submission Text
 
+
 ### Explanation of Forge Usage
+
 
 Sentinel is built entirely on **Forge UI Kit 2** and **Forge Functions** with the following platform features:
 
