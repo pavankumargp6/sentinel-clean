@@ -1,4 +1,5 @@
-import Resolver from '@forge/resolver';
+import ResolverModule from '@forge/resolver';
+const Resolver = ResolverModule.default ?? ResolverModule;
 import api from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 
@@ -58,7 +59,7 @@ function errorMessage(error) {
 }
 
 function jsonBytes(value) {
-  return new TextEncoder().encode(JSON.stringify(value)).length;
+  return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
 /**
