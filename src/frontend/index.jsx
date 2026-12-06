@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, {
+import {
   Box,
   Button,
   CodeBlock,
@@ -19,6 +19,7 @@ import ForgeReconciler, {
   TextArea,
   Textfield,
 } from '@forge/react';
+import ForgeReconciler from '@forge/react';
 import { invoke } from '@forge/bridge';
 
 import {
@@ -1335,8 +1336,4 @@ function handleLoadAuditLog() {
   // Triggered by tab selection via effect
 }
 
-export const render = () => {
-  return <App />;
-};
-
-export const handler = render;
+ForgeReconciler.render(<App />);
