@@ -921,419 +921,420 @@ const App = () => {
       </Stack>
     </>
   );
-};
 
-// Handlers
-async function handleLoad() {
-  setIsBusy(true);
-  setMessage(null);
-  try {
-    const result = await invoke('loadDemoScenario');
-    if (result.status === 'SUCCESS') {
-      const nextFacts = Array.isArray(result.facts) ? result.facts : [];
-      setFacts(nextFacts);
-      setMessage(
-        nextFacts.length > 0
-          ? {
-              appearance: 'information',
-              title: 'Ledger loaded',
-              text: `${nextFacts.length} fact${
-                nextFacts.length === 1 ? '' : 's'
-              } loaded from storage.`,
-            }
-          : {
-              appearance: 'information',
-              title: 'Ledger is empty',
-              text: 'Click "Load demo scenario" to write the demo facts.',
-            },
-      );
-    } else {
-      throw new Error(result.message || 'loadDemoScenario failed');
-    }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setMessage({
-      appearance: 'error',
-      title: 'Could not load the ledger',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsBusy(false);
-  }
-}
 
-async function handleReset() {
-  setIsBusy(true);
-  setMessage(null);
-  try {
-    const result = await invoke('resetDemoData');
-    if (result.status === 'SUCCESS') {
-      setFacts([]);
-      setHypotheses([]);
-      setEngineRun(null);
-      setProposalRun(null);
-      setAuditLog([]);
-      setPostmortem(null);
+  // Handlers
+  async function handleLoad() {
+    setIsBusy(true);
+    setMessage(null);
+    try {
+      const result = await invoke('loadDemoScenario');
+      if (result.status === 'SUCCESS') {
+        const nextFacts = Array.isArray(result.facts) ? result.facts : [];
+        setFacts(nextFacts);
+        setMessage(
+          nextFacts.length > 0
+            ? {
+                appearance: 'information',
+                title: 'Ledger loaded',
+                text: `${nextFacts.length} fact${
+                  nextFacts.length === 1 ? '' : 's'
+                } loaded from storage.`,
+              }
+            : {
+                appearance: 'information',
+                title: 'Ledger is empty',
+                text: 'Click "Load demo scenario" to write the demo facts.',
+              },
+        );
+      } else {
+        throw new Error(result.message || 'loadDemoScenario failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
       setMessage({
-        appearance: 'success',
-        title: 'Demo data reset',
-        text: 'All facts and runs cleared. Click "Load demo scenario" to start fresh.',
+        appearance: 'error',
+        title: 'Could not load the ledger',
+        text: messageFor(error),
       });
-    } else {
-      throw new Error(result.message || 'resetDemoData failed');
+    } finally {
+      setIsBusy(false);
     }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setMessage({
-      appearance: 'error',
-      title: 'Could not reset demo data',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsBusy(false);
   }
-}
 
-async function handleRunEngine() {
-  setIsEngineLoading(true);
-  setMessage(null);
-  try {
-    const result = await invoke('generateHypotheses');
-    if (result.status === 'SUCCESS') {
-      const nextHypotheses = Array.isArray(result.hypotheses) ? result.hypotheses : [];
-      setHypotheses(nextHypotheses);
-      setEngineRun(result.run);
-      setMessage(
-        nextHypotheses.length > 0
-          ? {
-              appearance: result.run.fallback_used ? 'warning' : 'success',
-              title: 'Hypotheses generated',
-              text: `${nextHypotheses.length} hypotheses scored (${result.run.source}${result.run.fallback_used ? ' (fallback)' : ''}).`,
-            }
-          : {
-              appearance: 'warning',
-              title: 'No hypotheses generated',
-              text: 'The ledger may be empty. Load the demo scenario first.',
-            },
-      );
-    } else {
-      throw new Error(result.message || 'generateHypotheses failed');
-    }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setMessage({
-      appearance: 'error',
-      title: 'Could not generate hypotheses',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsEngineLoading(false);
-  }
-}
-
-async function handleLoadProposal() {
-  setIsProposalLoading(true);
-  setMessage(null);
-  try {
-    const result = await invoke('getProposal');
-    if (result.status === 'SUCCESS') {
-      if (result.proposal) {
-        setProposalRun(result);
+  async function handleReset() {
+    setIsBusy(true);
+    setMessage(null);
+    try {
+      const result = await invoke('resetDemoData');
+      if (result.status === 'SUCCESS') {
+        setFacts([]);
+        setHypotheses([]);
+        setEngineRun(null);
+        setProposalRun(null);
+        setAuditLog([]);
+        setPostmortem(null);
         setMessage({
           appearance: 'success',
-          title: 'Proposal loaded',
-          text: 'Top hypothesis selected. Review the remediation proposal below.',
-        });
-      } else if (result.needs_run) {
-        setMessage({
-          appearance: 'warning',
-          title: 'No stored run',
-          text: 'Run the Hypothesis Engine first to generate a proposal.',
+          title: 'Demo data reset',
+          text: 'All facts and runs cleared. Click "Load demo scenario" to start fresh.',
         });
       } else {
-        setMessage({
-          appearance: 'warning',
-          title: 'No qualifying hypothesis',
-          text: 'The stored run has no hypothesis with sufficient evidence for a proposal.',
-        });
+        throw new Error(result.message || 'resetDemoData failed');
       }
-    } else {
-      throw new Error(result.message || 'getProposal failed');
-    }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setMessage({
-      appearance: 'error',
-      title: 'Could not load proposal',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsProposalLoading(false);
-  }
-}
-
-async function handleDecision(decisionValue) {
-  setIsDecisionLoading(true);
-  setMessage(null);
-  try {
-    const result = await invoke('createAuditRecord', {
-      decision: decisionValue,
-      note: decisionNote || null,
-    });
-    if (result.status === 'SUCCESS') {
-      setDecision(decisionValue);
-      setAuditLog((prev) => [result.audit, ...prev]);
+    } catch (error) {
+      if (!active) {
+        return;
+      }
       setMessage({
-        appearance: 'success',
-        title: `Proposal ${decisionValue}d`,
-        text: `Audit entry created (${result.audit.audit_id}).`,
+        appearance: 'error',
+        title: 'Could not reset demo data',
+        text: messageFor(error),
       });
-    } else {
-      throw new Error(result.message || 'createAuditRecord failed');
+    } finally {
+      setIsBusy(false);
     }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setMessage({
-      appearance: 'error',
-      title: `Could not ${decisionValue} proposal`,
-      text: messageFor(error),
-    });
-  } finally {
-    setIsDecisionLoading(false);
   }
-}
 
-async function handleLoadPostmortem() {
-  setIsPostmortemLoading(true);
-  setMessage(null);
-  try {
-    const result = await invoke('getPostmortem');
-    if (result.status === 'SUCCESS') {
-      setPostmortem(result);
-      if (!result.available) {
-        setMessage({
-          appearance: 'warning',
-          title: 'No postmortem available',
-          text: result.reason || 'Run the Hypothesis Engine first to generate a postmortem.',
-        });
+  async function handleRunEngine() {
+    setIsEngineLoading(true);
+    setMessage(null);
+    try {
+      const result = await invoke('generateHypotheses');
+      if (result.status === 'SUCCESS') {
+        const nextHypotheses = Array.isArray(result.hypotheses) ? result.hypotheses : [];
+        setHypotheses(nextHypotheses);
+        setEngineRun(result.run);
+        setMessage(
+          nextHypotheses.length > 0
+            ? {
+                appearance: result.run.fallback_used ? 'warning' : 'success',
+                title: 'Hypotheses generated',
+                text: `${nextHypotheses.length} hypotheses scored (${result.run.source}${result.run.fallback_used ? ' (fallback)' : ''}).`,
+              }
+            : {
+                appearance: 'warning',
+                title: 'No hypotheses generated',
+                text: 'The ledger may be empty. Load the demo scenario first.',
+              },
+        );
       } else {
+        throw new Error(result.message || 'generateHypotheses failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setMessage({
+        appearance: 'error',
+        title: 'Could not generate hypotheses',
+        text: messageFor(error),
+      });
+    } finally {
+      setIsEngineLoading(false);
+    }
+  }
+
+  async function handleLoadProposal() {
+    setIsProposalLoading(true);
+    setMessage(null);
+    try {
+      const result = await invoke('getProposal');
+      if (result.status === 'SUCCESS') {
+        if (result.proposal) {
+          setProposalRun(result);
+          setMessage({
+            appearance: 'success',
+            title: 'Proposal loaded',
+            text: 'Top hypothesis selected. Review the remediation proposal below.',
+          });
+        } else if (result.needs_run) {
+          setMessage({
+            appearance: 'warning',
+            title: 'No stored run',
+            text: 'Run the Hypothesis Engine first to generate a proposal.',
+          });
+        } else {
+          setMessage({
+            appearance: 'warning',
+            title: 'No qualifying hypothesis',
+            text: 'The stored run has no hypothesis with sufficient evidence for a proposal.',
+          });
+        }
+      } else {
+        throw new Error(result.message || 'getProposal failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setMessage({
+        appearance: 'error',
+        title: 'Could not load proposal',
+        text: messageFor(error),
+      });
+    } finally {
+      setIsProposalLoading(false);
+    }
+  }
+
+  async function handleDecision(decisionValue) {
+    setIsDecisionLoading(true);
+    setMessage(null);
+    try {
+      const result = await invoke('createAuditRecord', {
+        decision: decisionValue,
+        note: decisionNote || null,
+      });
+      if (result.status === 'SUCCESS') {
+        setDecision(decisionValue);
+        setAuditLog((prev) => [result.audit, ...prev]);
         setMessage({
           appearance: 'success',
-          title: 'Postmortem loaded',
-          text: 'Markdown generated. Use "Publish to Confluence" to create a page.',
-        });
-      }
-    } else {
-      throw new Error(result.message || 'getPostmortem failed');
-    }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setMessage({
-      appearance: 'error',
-      title: 'Could not load postmortem',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsPostmortemLoading(false);
-  }
-}
-
-async function handleRunBenchmark() {
-  setIsBenchmarkLoading(true);
-  setMessage(null);
-  try {
-    const result = await invoke('runBenchmark');
-    if (result.status === 'SUCCESS') {
-      const merged = mergeBenchmarkResults(benchmarkResults, result.results || []);
-      const updatedTallies = updateBenchmarkTallies(benchmarkState.tallies, result.results || []);
-      setBenchmarkResults(merged);
-      setBenchmarkState({
-        pending: result.remaining_scenario_ids || [],
-        completed: merged.filter((r) => r.predicted_label !== 'not_evaluated' && !r.error).map((r) => r.scenario_id),
-        tallies: updatedTallies,
-      });
-      setBenchmarkMetrics(summarizeBenchmarkResults(merged, updatedTallies));
-      if (result.done) {
-        setMessage({
-          appearance: 'success',
-          title: 'Benchmark complete',
-          text: `All scenarios evaluated. ${merged.length} results stored.`,
+          title: `Proposal ${decisionValue}d`,
+          text: `Audit entry created (${result.audit.audit_id}).`,
         });
       } else {
-        setMessage({
-          appearance: 'information',
-          title: 'Benchmark progress',
-          text: `${result.remaining_scenario_ids?.length ?? 0} scenario(s) remaining. Click "Run Benchmark" to continue.`,
-        });
+        throw new Error(result.message || 'createAuditRecord failed');
       }
-    } else {
-      throw new Error(result.message || 'runBenchmark failed');
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setMessage({
+        appearance: 'error',
+        title: `Could not ${decisionValue} proposal`,
+        text: messageFor(error),
+      });
+    } finally {
+      setIsDecisionLoading(false);
     }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setMessage({
-      appearance: 'error',
-      title: 'Could not run benchmark',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsBenchmarkLoading(false);
   }
-}
 
-function mergeBenchmarkResults(existing, incoming) {
-  const byScenario = new Map();
-  for (const result of Array.isArray(existing) ? existing : []) {
-    if (result && typeof result.scenario_id === 'string') {
-      byScenario.set(result.scenario_id, result);
+  async function handleLoadPostmortem() {
+    setIsPostmortemLoading(true);
+    setMessage(null);
+    try {
+      const result = await invoke('getPostmortem');
+      if (result.status === 'SUCCESS') {
+        setPostmortem(result);
+        if (!result.available) {
+          setMessage({
+            appearance: 'warning',
+            title: 'No postmortem available',
+            text: result.reason || 'Run the Hypothesis Engine first to generate a postmortem.',
+          });
+        } else {
+          setMessage({
+            appearance: 'success',
+            title: 'Postmortem loaded',
+            text: 'Markdown generated. Use "Publish to Confluence" to create a page.',
+          });
+        }
+      } else {
+        throw new Error(result.message || 'getPostmortem failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setMessage({
+        appearance: 'error',
+        title: 'Could not load postmortem',
+        text: messageFor(error),
+      });
+    } finally {
+      setIsPostmortemLoading(false);
     }
   }
-  for (const result of Array.isArray(incoming) ? incoming : []) {
-    if (result && typeof result.scenario_id === 'string') {
-      byScenario.set(result.scenario_id, result);
+
+  async function handleRunBenchmark() {
+    setIsBenchmarkLoading(true);
+    setMessage(null);
+    try {
+      const result = await invoke('runBenchmark');
+      if (result.status === 'SUCCESS') {
+        const merged = mergeBenchmarkResults(benchmarkResults, result.results || []);
+        const updatedTallies = updateBenchmarkTallies(benchmarkState.tallies, result.results || []);
+        setBenchmarkResults(merged);
+        setBenchmarkState({
+          pending: result.remaining_scenario_ids || [],
+          completed: merged.filter((r) => r.predicted_label !== 'not_evaluated' && !r.error).map((r) => r.scenario_id),
+          tallies: updatedTallies,
+        });
+        setBenchmarkMetrics(summarizeBenchmarkResults(merged, updatedTallies));
+        if (result.done) {
+          setMessage({
+            appearance: 'success',
+            title: 'Benchmark complete',
+            text: `All scenarios evaluated. ${merged.length} results stored.`,
+          });
+        } else {
+          setMessage({
+            appearance: 'information',
+            title: 'Benchmark progress',
+            text: `${result.remaining_scenario_ids?.length ?? 0} scenario(s) remaining. Click "Run Benchmark" to continue.`,
+          });
+        }
+      } else {
+        throw new Error(result.message || 'runBenchmark failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setMessage({
+        appearance: 'error',
+        title: 'Could not run benchmark',
+        text: messageFor(error),
+      });
+    } finally {
+      setIsBenchmarkLoading(false);
     }
   }
-  return Array.from(byScenario.values());
-}
 
-async function handleResetBenchmark() {
-  setIsBenchmarkLoading(true);
-  setMessage(null);
-  try {
-    setBenchmarkResults([]);
-    setBenchmarkState({ pending: [], completed: [], tallies: {} });
-    setBenchmarkMetrics(null);
-    setMessage({
-      appearance: 'success',
-      title: 'Benchmark reset',
-      text: 'All results cleared. Click "Run Benchmark" to start fresh.',
-    });
-  } finally {
-    setIsBenchmarkLoading(false);
+  function mergeBenchmarkResults(existing, incoming) {
+    const byScenario = new Map();
+    for (const result of Array.isArray(existing) ? existing : []) {
+      if (result && typeof result.scenario_id === 'string') {
+        byScenario.set(result.scenario_id, result);
+      }
+    }
+    for (const result of Array.isArray(incoming) ? incoming : []) {
+      if (result && typeof result.scenario_id === 'string') {
+        byScenario.set(result.scenario_id, result);
+      }
+    }
+    return Array.from(byScenario.values());
   }
-}
 
-async function handleImportJira() {
-  setIsImportLoading(true);
-  setImportResult(null);
-  setMessage(null);
-  try {
-    const result = await invoke('importJiraIssues', {
-      projectKey: jiraProjectKey,
-      jql: jiraJql || undefined,
-      maxResults: parseInt(jiraMaxResults, 10) || 50,
-    });
-    setImportResult(result);
-    if (result.status === 'SUCCESS') {
-      const updated = Array.isArray(result.facts) ? [...facts, ...result.facts] : facts;
-      setFacts(updated);
+  async function handleResetBenchmark() {
+    setIsBenchmarkLoading(true);
+    setMessage(null);
+    try {
+      setBenchmarkResults([]);
+      setBenchmarkState({ pending: [], completed: [], tallies: {} });
+      setBenchmarkMetrics(null);
       setMessage({
         appearance: 'success',
-        title: `Imported ${result.imported} fact(s) from Jira`,
-        text: result.message || '',
+        title: 'Benchmark reset',
+        text: 'All results cleared. Click "Run Benchmark" to start fresh.',
       });
-    } else {
-      throw new Error(result.message || 'importJiraIssues failed');
+    } finally {
+      setIsBenchmarkLoading(false);
     }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setImportResult({ status: 'ERROR', message: messageFor(error), imported: 0, type: 'jira' });
-    setMessage({
-      appearance: 'error',
-      title: 'Jira import failed',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsImportLoading(false);
   }
-}
 
-async function handleImportConfluence() {
-  setIsImportLoading(true);
-  setImportResult(null);
-  setMessage(null);
-  try {
-    const result = await invoke('importConfluenceRunbook', {
-      pageId: confluencePageId,
-    });
-    setImportResult(result);
-    if (result.status === 'SUCCESS') {
-      const updated = Array.isArray(result.facts) ? [...facts, ...result.facts] : facts;
-      setFacts(updated);
+  async function handleImportJira() {
+    setIsImportLoading(true);
+    setImportResult(null);
+    setMessage(null);
+    try {
+      const result = await invoke('importJiraIssues', {
+        projectKey: jiraProjectKey,
+        jql: jiraJql || undefined,
+        maxResults: parseInt(jiraMaxResults, 10) || 50,
+      });
+      setImportResult(result);
+      if (result.status === 'SUCCESS') {
+        const updated = Array.isArray(result.facts) ? [...facts, ...result.facts] : facts;
+        setFacts(updated);
+        setMessage({
+          appearance: 'success',
+          title: `Imported ${result.imported} fact(s) from Jira`,
+          text: result.message || '',
+        });
+      } else {
+        throw new Error(result.message || 'importJiraIssues failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setImportResult({ status: 'ERROR', message: messageFor(error), imported: 0, type: 'jira' });
       setMessage({
-        appearance: 'success',
-        title: `Imported ${result.imported} fact(s) from Confluence`,
-        text: result.message || '',
+        appearance: 'error',
+        title: 'Jira import failed',
+        text: messageFor(error),
       });
-    } else {
-      throw new Error(result.message || 'importConfluenceRunbook failed');
+    } finally {
+      setIsImportLoading(false);
     }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setImportResult({ status: 'ERROR', message: messageFor(error), imported: 0, type: 'confluence' });
-    setMessage({
-      appearance: 'error',
-      title: 'Confluence import failed',
-      text: messageFor(error),
-    });
-  } finally {
-    setIsImportLoading(false);
   }
-}
 
-async function handlePublishToConfluence() {
-  setIsPublishLoading(true);
-  setPublishResult(null);
-  try {
-    const result = await invoke('publishPostmortemToConfluence', {
-      spaceKey: confluenceSpaceKey,
-      pageTitle: confluencePageTitle,
-    });
-    setPublishResult(result);
-    if (result.status === 'SUCCESS') {
+  async function handleImportConfluence() {
+    setIsImportLoading(true);
+    setImportResult(null);
+    setMessage(null);
+    try {
+      const result = await invoke('importConfluenceRunbook', {
+        pageId: confluencePageId,
+      });
+      setImportResult(result);
+      if (result.status === 'SUCCESS') {
+        const updated = Array.isArray(result.facts) ? [...facts, ...result.facts] : facts;
+        setFacts(updated);
+        setMessage({
+          appearance: 'success',
+          title: `Imported ${result.imported} fact(s) from Confluence`,
+          text: result.message || '',
+        });
+      } else {
+        throw new Error(result.message || 'importConfluenceRunbook failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setImportResult({ status: 'ERROR', message: messageFor(error), imported: 0, type: 'confluence' });
       setMessage({
-        appearance: 'success',
-        title: 'Published to Confluence',
-        text: `Page created: ${result.pageTitle}`,
+        appearance: 'error',
+        title: 'Confluence import failed',
+        text: messageFor(error),
       });
-    } else {
-      throw new Error(result.message || 'publishPostmortemToConfluence failed');
+    } finally {
+      setIsImportLoading(false);
     }
-  } catch (error) {
-    if (!active) {
-      return;
-    }
-    setPublishResult({ status: 'ERROR', message: messageFor(error) });
-  } finally {
-    setIsPublishLoading(false);
   }
-}
 
-function handleClosePublishModal() {
-  setShowPublishModal(false);
-  setPublishResult(null);
-}
+  async function handlePublishToConfluence() {
+    setIsPublishLoading(true);
+    setPublishResult(null);
+    try {
+      const result = await invoke('publishPostmortemToConfluence', {
+        spaceKey: confluenceSpaceKey,
+        pageTitle: confluencePageTitle,
+      });
+      setPublishResult(result);
+      if (result.status === 'SUCCESS') {
+        setMessage({
+          appearance: 'success',
+          title: 'Published to Confluence',
+          text: `Page created: ${result.pageTitle}`,
+        });
+      } else {
+        throw new Error(result.message || 'publishPostmortemToConfluence failed');
+      }
+    } catch (error) {
+      if (!active) {
+        return;
+      }
+      setPublishResult({ status: 'ERROR', message: messageFor(error) });
+    } finally {
+      setIsPublishLoading(false);
+    }
+  }
 
-function handleLoadAuditLog() {
-  // Triggered by tab selection via effect
-}
+  function handleClosePublishModal() {
+    setShowPublishModal(false);
+    setPublishResult(null);
+  }
+
+  function handleLoadAuditLog() {
+    // Triggered by tab selection via effect
+  }
+  };
 
 ForgeReconciler.render(<App />);
