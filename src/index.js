@@ -1,6 +1,6 @@
 import ResolverModule from '@forge/resolver';
 const Resolver = ResolverModule.default ?? ResolverModule;
-import api from '@forge/api';
+import api, { route } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 
 import { buildDemoScenario, buildBenchmarkScenarios } from './fixtures.js';
@@ -28,7 +28,6 @@ import {
 import { buildPostmortem } from './postmortem.js';
 import {
   markdownToStorageFormat,
-  buildSpaceLookupPath,
   buildCreatePageBody,
 } from './confluenceFormat.js';
 import {
@@ -42,6 +41,7 @@ import {
   INDEX_KEY,
   MAX_STORED_VALUE_BYTES,
   assertKeyFitsStorage,
+  createFact,
   factIdFromKey,
   factKey,
   validateFact,
@@ -54,8 +54,70 @@ export const resolver = new Resolver();
 const INDEX_VERSION = 1;
 const QUERY_PAGE_SIZE = 100;
 
+// Demo facts are seeded by loadDemoScenario even when their source_system is
+// "jira" (the demo incident includes a Jira change ticket). Keep their IDs so
+// getFactSourceCounts can distinguish seeded demo facts from user imports.
+const DEMO_FACT_IDS = new Set(
+  buildDemoScenario().map((fact) => fact.fact_id),
+);
+
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Normalizes the request argument Forge passes to a resolver callback.
+ *
+ * The resolver runtime invokes each callback with an envelope shaped like
+ * `{ payload, context }`. A UI `invoke(key, data)` call places `data`
+ * directly in `payload`, while Rovo/automation actions may wrap their
+ * parameters under `payload.inputs`. Older callers and unit tests may pass
+ * the input object directly. Accept all three shapes so every entry point
+ * reads the same parameters.
+ *
+ * @param {unknown} request
+ * @returns {Record<string, any>}
+ */
+function resolverInputs(request) {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return {};
+  }
+
+  const payload = Object.prototype.hasOwnProperty.call(request, 'payload')
+    ? request.payload
+    : request;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {};
+  }
+
+  if (
+    payload.inputs &&
+    typeof payload.inputs === 'object' &&
+    !Array.isArray(payload.inputs)
+  ) {
+    return payload.inputs;
+  }
+
+  return payload;
+}
+
+/**
+ * Returns the Forge resolver context from the request envelope, if present.
+ *
+ * @param {unknown} request
+ * @returns {Record<string, any>}
+ */
+function resolverContext(request) {
+  if (
+    request &&
+    typeof request === 'object' &&
+    !Array.isArray(request) &&
+    request.context &&
+    typeof request.context === 'object'
+  ) {
+    return request.context;
+  }
+  return {};
 }
 
 function jsonBytes(value) {
@@ -511,9 +573,10 @@ resolver.define('getProposal', async () => {
   }
 });
 
-resolver.define('recordDecision', async ({ payload, context } = {}) => {
+resolver.define('recordDecision', async (request = {}) => {
   try {
-    const body = payload && typeof payload === 'object' ? payload : {};
+    const body = resolverInputs(request);
+    const context = resolverContext(request);
     const proposalId =
       typeof body.proposal_id === 'string' ? body.proposal_id.trim() : '';
     const decision =
@@ -663,9 +726,9 @@ resolver.define('getPostmortem', async () => {
   }
 });
 
-resolver.define('runBenchmark', async ({ payload } = {}) => {
+resolver.define('runBenchmark', async (request = {}) => {
   try {
-    const body = payload && typeof payload === 'object' ? payload : {};
+    const body = resolverInputs(request);
     const completed = Array.isArray(body.completed_scenario_ids)
       ? body.completed_scenario_ids.filter((id) => typeof id === 'string')
       : [];
@@ -891,9 +954,9 @@ async function getStoredRunSummary() {
  * @param {string} payload.inputs.incidentId - Incident identifier (currently unused; returns full ledger)
  * @returns {Promise<object>} Context object
  */
-resolver.define('getIncidentContext', async (payload) => {
+resolver.define('getIncidentContext', async (request) => {
   try {
-    const { incidentId } = payload.inputs || {};
+    const { incidentId } = resolverInputs(request);
     // incidentId is accepted for future filtering; currently returns full ledger
     if (typeof incidentId !== 'string' || incidentId.trim().length === 0) {
       return {
@@ -933,9 +996,9 @@ resolver.define('getIncidentContext', async (payload) => {
  * @param {string} [payload.inputs.service] - Filter by service scope
  * @returns {Promise<object>} Matching scenarios
  */
-resolver.define('findSimilarIncidents', async (payload) => {
+resolver.define('findSimilarIncidents', async (request) => {
   try {
-    const { cluster, service } = payload.inputs || {};
+    const { cluster, service } = resolverInputs(request);
     const scenarios = buildBenchmarkScenarios();
 
     let filtered = scenarios;
@@ -993,8 +1056,6 @@ resolver.define('findSimilarIncidents', async (payload) => {
 // ---------------------------------------------------------------------------
 // Import from Jira/Confluence (read-only)
 // ---------------------------------------------------------------------------
-
-import { route } from '@forge/api';
 
 /**
  * Extracts a deterministic cluster identifier from a Jira issue.
@@ -1128,9 +1189,9 @@ function mapConfluencePageToSteps(page, pageId) {
  * Imports recent Jira issues from a project and stores them as facts.
  * Read-only — does not modify Jira.
  */
-resolver.define('importJiraIssues', async (payload) => {
+resolver.define('importJiraIssues', async (request) => {
   try {
-    const { projectKey, jql, maxResults = 50 } = payload.inputs || {};
+    const { projectKey, jql, maxResults = 50 } = resolverInputs(request);
     if (!projectKey || typeof projectKey !== 'string' || projectKey.trim().length === 0) {
       return { status: 'ERROR', message: 'projectKey is required' };
     }
@@ -1216,9 +1277,9 @@ resolver.define('importJiraIssues', async (payload) => {
  * Imports a Confluence page as runbook_step facts.
  * Read-only — does not modify Confluence.
  */
-resolver.define('importConfluenceRunbook', async (payload) => {
+resolver.define('importConfluenceRunbook', async (request) => {
   try {
-    const { pageId } = payload.inputs || {};
+    const { pageId } = resolverInputs(request);
     if (!pageId || typeof pageId !== 'string' || pageId.trim().length === 0) {
       return { status: 'ERROR', message: 'pageId is required' };
     }
@@ -1312,14 +1373,14 @@ resolver.define('getFactSourceCounts', async () => {
 
     for (const id of ids) {
       const fact = await kvs.get(factKey(id));
-      if (fact && fact.source_system) {
-        if (fact.source_system === 'jira' || fact.source_system === 'confluence') {
-          imported++;
-        } else {
-          seeded++;
-        }
+      const isImported =
+        fact &&
+        (fact.source_system === 'jira' || fact.source_system === 'confluence') &&
+        !DEMO_FACT_IDS.has(id);
+      if (isImported) {
+        imported++;
       } else {
-        seeded++; // Legacy/demo facts
+        seeded++;
       }
     }
 
@@ -1345,7 +1406,7 @@ async function resolveSpaceId(spaceKey) {
   }
   try {
     const response = await api.asUser().requestConfluence(
-      buildSpaceLookupPath(spaceKey.trim())
+      route`/wiki/api/v2/spaces?keys=${spaceKey.trim()}`
     );
     if (!response.ok) {
       return null;
@@ -1363,13 +1424,94 @@ async function resolveSpaceId(spaceKey) {
 }
 
 /**
+ * Joins a Confluence base URL and a relative Confluence path without
+ * duplicating the `/wiki` context path.
+ *
+ * @param {string} baseUrl - Absolute site or Confluence base URL.
+ * @param {string} relativePath - Relative web path from the API response.
+ * @returns {string}
+ */
+function joinConfluenceUrl(baseUrl, relativePath) {
+  if (!relativePath) {
+    return baseUrl;
+  }
+  if (/^https?:\/\//i.test(relativePath)) {
+    return relativePath;
+  }
+
+  const base = String(baseUrl).replace(/\/+$/, '');
+  const path = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
+  if (base.endsWith('/wiki') && path.startsWith('/wiki/')) {
+    return `${base}${path.slice('/wiki'.length)}`;
+  }
+  if (!base.endsWith('/wiki') && !path.startsWith('/wiki/')) {
+    return `${base}/wiki${path}`;
+  }
+  return `${base}${path}`;
+}
+
+/**
+ * Builds the browser URL for a newly created Confluence page.
+ *
+ * The Confluence v2 create response usually includes `_links.webui` and
+ * `_links.base`, but we also fall back to the resolver context's siteUrl and
+ * finally to a relative `/wiki/...` path instead of inventing a hostname.
+ *
+ * @param {object} params
+ * @param {object} params.createdPage - Confluence create-page response body.
+ * @param {object} params.context - Forge resolver context.
+ * @param {string} params.spaceId - Resolved numeric space ID.
+ * @param {string} params.pageId - Created page ID.
+ * @returns {string}
+ */
+function buildConfluencePageUrl({ createdPage, context, spaceId, pageId }) {
+  const links =
+    createdPage &&
+    typeof createdPage === 'object' &&
+    createdPage._links &&
+    typeof createdPage._links === 'object'
+      ? createdPage._links
+      : {};
+  const webui = typeof links.webui === 'string' ? links.webui.trim() : '';
+  if (/^https?:\/\//i.test(webui)) {
+    return webui;
+  }
+
+  const pagePath =
+    webui ||
+    `/spaces/${encodeURIComponent(String(spaceId))}/pages/${encodeURIComponent(
+      String(pageId),
+    )}`;
+  const baseFromLinks =
+    typeof links.base === 'string' && /^https?:\/\//i.test(links.base.trim())
+      ? links.base.trim()
+      : '';
+  const siteUrl =
+    context &&
+    typeof context.siteUrl === 'string' &&
+    /^https?:\/\//i.test(context.siteUrl.trim())
+      ? context.siteUrl.trim()
+      : '';
+  const baseUrl = baseFromLinks || siteUrl;
+
+  if (!baseUrl) {
+    // Relative URLs are valid Forge Link targets on the current site.
+    return pagePath.startsWith('/wiki/')
+      ? pagePath
+      : `/wiki${pagePath.startsWith('/') ? '' : '/'}${pagePath}`;
+  }
+
+  return joinConfluenceUrl(baseUrl, pagePath);
+}
+
+/**
  * Creates a Confluence page from Markdown postmortem content.
  * Pure read + write to Confluence (as the invoking user).
  * Does not modify any Sentinel stored data.
  */
-resolver.define('publishPostmortemToConfluence', async (payload) => {
+resolver.define('publishPostmortemToConfluence', async (request) => {
   try {
-    const { spaceKey, title, postmortemMarkdown } = payload.inputs || {};
+    const { spaceKey, title, postmortemMarkdown } = resolverInputs(request);
 
     if (!spaceKey || typeof spaceKey !== 'string' || spaceKey.trim().length === 0) {
       return { status: 'ERROR', message: 'spaceKey is required' };
@@ -1399,7 +1541,7 @@ resolver.define('publishPostmortemToConfluence', async (payload) => {
     });
 
     const createResponse = await api.asUser().requestConfluence(
-      '/wiki/api/v2/pages',
+      route`/wiki/api/v2/pages`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1420,9 +1562,12 @@ resolver.define('publishPostmortemToConfluence', async (payload) => {
 
     const createdPage = await createResponse.json();
     const pageId = createdPage.id;
-    const pageUrl = createdPage._links?.webui
-      ? `https://${api.asUser().requestConfluence('').hostname}${createdPage._links.webui}`
-      : `https://your-domain.atlassian.net/wiki/spaces/${spaceId}/pages/${pageId}`;
+    const pageUrl = buildConfluencePageUrl({
+      createdPage,
+      context: resolverContext(request),
+      spaceId,
+      pageId,
+    });
 
     return {
       status: 'SUCCESS',

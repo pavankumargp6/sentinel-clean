@@ -1,0 +1,729 @@
+/**
+ * End-to-end resolver runtime tests.
+ *
+ * Unlike the other test files, this imports the real `src/index.js` resolver
+ * and drives it through the exact `@forge/resolver` callback envelope and
+ * mocked Forge fetch bridge. It guards against issues that duplicated pure
+ * logic tests cannot catch, such as payload wrapper mismatches and invalid
+ * `requestConfluence` route arguments.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  BENCHMARK_LABEL,
+  summarizeBenchmarkResults,
+} from '../src/benchmark.js';
+
+// ---------------------------------------------------------------------------
+// In-memory Forge runtime + fetch bridge
+// ---------------------------------------------------------------------------
+
+const kvStore = new Map();
+const fetchCalls = [];
+
+let jiraIssues = [];
+let confluencePage = null;
+let confluenceSpace = null;
+let nextCreatedPage = null;
+let llmMode = 'success';
+let llmShouldFail = false;
+
+const LLM_HYPOTHESES = [
+  {
+    hypothesis_id: 'hypothesis_checkout_v2140',
+    summary:
+      'The checkout-service v2.14.0 deploy added synchronous tax calculation and caused the checkout latency.',
+    citations: [
+      {
+        hypothesis_id: 'hypothesis_checkout_v2140',
+        fact_id: 'fact_deploy_root_001',
+        stance: 'supports',
+      },
+      {
+        hypothesis_id: 'hypothesis_checkout_v2140',
+        fact_id: 'fact_jira_change_001',
+        stance: 'supports',
+      },
+      {
+        hypothesis_id: 'hypothesis_checkout_v2140',
+        fact_id: 'fact_deploy_decoy_001',
+        stance: 'contradicts',
+      },
+      {
+        hypothesis_id: 'hypothesis_checkout_v2140',
+        fact_id: 'fact_alert_001',
+        stance: 'supports',
+      },
+    ],
+  },
+  {
+    hypothesis_id: 'hypothesis_search_v521',
+    summary:
+      'The search-service v5.2.1 deploy in search-prod caused the checkout latency.',
+    citations: [
+      {
+        hypothesis_id: 'hypothesis_search_v521',
+        fact_id: 'fact_deploy_decoy_001',
+        stance: 'supports',
+      },
+      {
+        hypothesis_id: 'hypothesis_search_v521',
+        fact_id: 'fact_deploy_root_001',
+        stance: 'contradicts',
+      },
+      {
+        hypothesis_id: 'hypothesis_search_v521',
+        fact_id: 'fact_alert_001',
+        stance: 'supports',
+      },
+    ],
+  },
+  {
+    hypothesis_id: 'hypothesis_unrecorded_migration',
+    summary: 'An unrecorded database migration caused the checkout latency.',
+    citations: [
+      {
+        hypothesis_id: 'hypothesis_unrecorded_migration',
+        fact_id: 'fact_does_not_exist_999',
+        stance: 'supports',
+      },
+      {
+        hypothesis_id: 'hypothesis_unrecorded_migration',
+        fact_id: 'fact_alert_001',
+        stance: 'supports',
+      },
+    ],
+  },
+];
+
+function jsonResponse(body, status = 200) {
+  return new Response(body === undefined ? null : JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function emptyResponse(status = 200) {
+  return new Response('', { status });
+}
+
+function readKvsBody(init) {
+  return init && init.body ? JSON.parse(init.body) : {};
+}
+
+async function handleKvsFetch(path, init) {
+  const body = readKvsBody(init);
+
+  if (path === '/api/v1/get') {
+    if (!kvStore.has(body.key)) {
+      return jsonResponse(
+        { code: 'KEY_NOT_FOUND', message: 'Key not found' },
+        404,
+      );
+    }
+    return jsonResponse({ key: body.key, value: kvStore.get(body.key) });
+  }
+
+  if (path === '/api/v1/set') {
+    const policy = body.options?.keyPolicy;
+    if (policy === 'FAIL_IF_EXISTS' && kvStore.has(body.key)) {
+      return jsonResponse(
+        { code: 'KEY_EXISTS', message: 'Key already exists' },
+        409,
+      );
+    }
+    kvStore.set(body.key, body.value);
+    return emptyResponse();
+  }
+
+  if (path === '/api/v1/delete') {
+    if (!kvStore.has(body.key)) {
+      return jsonResponse(
+        { code: 'KEY_NOT_FOUND', message: 'Key not found' },
+        404,
+      );
+    }
+    kvStore.delete(body.key);
+    return emptyResponse();
+  }
+
+  if (path === '/api/v1/query') {
+    let keys = Array.from(kvStore.keys()).sort();
+    for (const condition of body.where || []) {
+      if (
+        condition.property === 'key' &&
+        condition.condition === 'BEGINS_WITH' &&
+        Array.isArray(condition.values)
+      ) {
+        const prefix = String(condition.values[0]);
+        keys = keys.filter((key) => key.startsWith(prefix));
+      }
+    }
+
+    const start = body.after ? Number(body.after) : 0;
+    const limit = Number.isFinite(body.limit) ? body.limit : keys.length;
+    const slice = keys.slice(start, start + limit);
+    const cursor =
+      start + limit < keys.length ? String(start + limit) : null;
+    return jsonResponse({
+      data: slice.map((key) => ({ key, value: kvStore.get(key) })),
+      cursor,
+    });
+  }
+
+  throw new Error(`Unsupported mocked KVS path: ${path}`);
+}
+
+function handleLlmFetch(init) {
+  if (llmShouldFail || llmMode !== 'success') {
+    return jsonResponse(
+      { code: 'LLM_UNAVAILABLE', message: 'Mock LLM outage' },
+      503,
+    );
+  }
+  const requestBody = readKvsBody(init);
+  return jsonResponse({
+    choices: [
+      {
+        finish_reason: 'stop',
+        message: {
+          role: 'assistant',
+          content: JSON.stringify(LLM_HYPOTHESES),
+        },
+      },
+    ],
+    usage: {
+      prompt_tokens: 10,
+      completion_tokens: 20,
+      total_tokens: 30,
+    },
+    model: requestBody.model,
+  });
+}
+
+async function handleProductFetch(requestInfo, path, init = {}) {
+  const remote = requestInfo.remote;
+  const method = (init.method || 'GET').toUpperCase();
+
+  if (remote === 'jira' && path === '/rest/api/3/search/jql') {
+    if (method !== 'POST') {
+      return jsonResponse({ error: 'method not allowed' }, 405);
+    }
+    return jsonResponse({ issues: jiraIssues });
+  }
+
+  if (remote === 'confluence') {
+    if (path === '/wiki/api/v2/spaces?keys=OPS' && method === 'GET') {
+      return jsonResponse({ results: confluenceSpace ? [confluenceSpace] : [] });
+    }
+    if (path === '/wiki/api/v2/pages/12345?body-format=storage') {
+      if (!confluencePage) {
+        return jsonResponse({ message: 'not found' }, 404);
+      }
+      return jsonResponse(confluencePage);
+    }
+    if (path === '/wiki/api/v2/pages' && method === 'POST') {
+      const body = readKvsBody(init);
+      const page = nextCreatedPage
+        ? { ...nextCreatedPage, title: body.title }
+        : { id: '9000', title: body.title };
+      return jsonResponse(page, 200);
+    }
+  }
+
+  throw new Error(
+    `Unsupported mocked product request: ${remote} ${method} ${path}`,
+  );
+}
+
+globalThis.__forge_runtime__ = {
+  appContext: {
+    appId: 'test-app',
+    appVersion: '1.0.0',
+    environmentId: 'test-env',
+    environmentType: 'DEVELOPMENT',
+    invocationId: 'test-invocation',
+    installationId: 'test-installation',
+    functionKey: 'resolver',
+    moduleType: 'jira:globalPage',
+    moduleKey: 'sentinel-clean-global-page',
+    permissions: { scopes: [], external: {} },
+  },
+  lambdaContext: { getRemainingTimeInMillis: () => 25000 },
+  tracing: { traceId: 'trace-id', spanId: 'span-id' },
+  metrics: {
+    counter: () => ({ incr() {}, incrBy() {}, decr() {} }),
+    timing: () => ({ measure: () => ({ stop() {} }) }),
+    gauge: { set() {} },
+  },
+};
+
+globalThis.__forge_fetch__ = async (requestInfo, path, init = {}) => {
+  fetchCalls.push({
+    type: requestInfo?.type,
+    provider: requestInfo?.provider,
+    remote: requestInfo?.remote,
+    path,
+    method: (init.method || 'GET').toUpperCase(),
+    body: init.body,
+  });
+
+  if (requestInfo?.type === 'kvs') {
+    return handleKvsFetch(path, init);
+  }
+  if (requestInfo?.type === 'llm') {
+    return handleLlmFetch(init);
+  }
+  if (requestInfo?.type === 'fpp') {
+    return handleProductFetch(requestInfo, path, init);
+  }
+  throw new Error(`Unsupported mocked fetch type: ${requestInfo?.type}`);
+};
+
+// Import the resolver only after the Forge runtime globals are installed.
+const { handler } = await import('../src/index.js');
+
+const INSTALLATION = {
+  ari: 'ari:cloud:ecosystem::installation/test',
+};
+
+async function invoke(
+  functionKey,
+  payload,
+  { context = {}, accountId = 'account-123' } = {},
+) {
+  return handler(
+    {
+      call: { functionKey, payload, jobId: 'job-123' },
+      context: { siteUrl: 'https://example.atlassian.net/wiki', ...context },
+    },
+    {
+      principal: { accountId },
+      installation: INSTALLATION,
+    },
+  );
+}
+
+function resetFixtures() {
+  kvStore.clear();
+  fetchCalls.length = 0;
+  jiraIssues = [];
+  confluencePage = null;
+  confluenceSpace = null;
+  nextCreatedPage = null;
+  llmMode = 'success';
+  llmShouldFail = false;
+}
+
+test('Sentinel resolver handlers work through the real Forge callback envelope', async (t) => {
+  resetFixtures();
+
+  await t.test('loadDemoScenario writes facts and getLedger reads them back', async () => {
+    const load = await invoke('loadDemoScenario');
+    assert.equal(load.status, 'SUCCESS');
+    assert.equal(load.count, 6);
+    assert.equal(load.fact_ids.length, 6);
+    assert.equal(load.swept_orphans, 0);
+
+    // The UI handler calls getLedger immediately after loadDemoScenario.
+    const ledger = await invoke('getLedger');
+    assert.equal(ledger.status, 'SUCCESS');
+    assert.equal(ledger.count, 6);
+    assert.equal(ledger.facts.length, 6);
+    assert.deepEqual(
+      ledger.facts.map((fact) => fact.fact_id).sort(),
+      [...load.fact_ids].sort(),
+    );
+    assert.equal(ledger.missing_count, 0);
+
+    const counts = await invoke('getFactSourceCounts');
+    assert.equal(counts.status, 'SUCCESS');
+    assert.deepEqual(
+      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
+      { seeded: 6, imported: 0, total: 6 },
+    );
+  });
+
+  await t.test('importJiraIssues accepts UI and action-style payloads', async () => {
+    jiraIssues = [
+      {
+        key: 'OPS-77',
+        fields: {
+          summary: 'Checkout latency after v2.14.0 deploy',
+          created: '2026-12-17T10:00:00.000Z',
+          components: [{ name: 'checkout-service' }],
+          project: { key: 'OPS' },
+        },
+      },
+    ];
+
+    const first = await invoke('importJiraIssues', {
+      projectKey: 'ops',
+      maxResults: 10,
+    });
+    assert.equal(first.status, 'SUCCESS');
+    assert.equal(first.imported, 1);
+    assert.equal(first.facts[0].fact_id, 'fact_jira_OPS_77');
+    assert.equal(first.facts[0].source_system, 'jira');
+    assert.deepEqual(first.query, {
+      projectKey: 'OPS',
+      jql: 'project = OPS ORDER BY created DESC',
+      maxResults: 10,
+    });
+
+    // Action/Rovo invocations wrap user parameters under payload.inputs.
+    const second = await invoke('importJiraIssues', {
+      inputs: { projectKey: 'OPS', jql: 'project = OPS', maxResults: 10 },
+    });
+    assert.equal(second.status, 'SUCCESS');
+    assert.equal(second.imported, 0);
+    assert.equal(second.errors.length, 1);
+    assert.match(second.errors[0], /already exists/);
+
+    const ledger = await invoke('getLedger');
+    assert.equal(ledger.count, 7);
+    const counts = await invoke('getFactSourceCounts');
+    assert.deepEqual(
+      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
+      { seeded: 6, imported: 1, total: 7 },
+    );
+  });
+
+  await t.test('importConfluenceRunbook extracts runbook steps', async () => {
+    confluencePage = {
+      id: '12345',
+      title: 'Checkout Runbook',
+      space: { key: 'OPS' },
+      version: { when: '2026-12-17T11:00:00.000Z' },
+      body: {
+        storage: {
+          value:
+            '<ol><li>Restart the checkout-service deployment and verify p99 latency.</li>' +
+            '<li>Roll back checkout-service to the previous known-good version.</li></ol>',
+        },
+      },
+    };
+
+    const result = await invoke('importConfluenceRunbook', { pageId: '12345' });
+    assert.equal(result.status, 'SUCCESS');
+    assert.equal(result.imported, 2);
+    assert.deepEqual(
+      result.facts.map((fact) => fact.fact_id),
+      ['fact_confluence_12345_step_1', 'fact_confluence_12345_step_2'],
+    );
+    assert.equal(result.page.id, '12345');
+    assert.equal(result.page.spaceKey, 'OPS');
+
+    const ledger = await invoke('getLedger');
+    assert.equal(ledger.count, 9);
+    const counts = await invoke('getFactSourceCounts');
+    assert.deepEqual(
+      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
+      { seeded: 6, imported: 3, total: 9 },
+    );
+  });
+
+  await t.test('read-only action handlers accept both payload shapes', async () => {
+    const directContext = await invoke('getIncidentContext', {
+      incidentId: 'INC-42',
+    });
+    assert.equal(directContext.status, 'SUCCESS');
+    assert.equal(directContext.incident_id, 'INC-42');
+    assert.equal(directContext.ledger_count, 9);
+    assert.equal(directContext.stored_run, null);
+
+    const wrappedContext = await invoke('getIncidentContext', {
+      inputs: { incidentId: 'INC-42' },
+    });
+    assert.equal(wrappedContext.status, 'SUCCESS');
+    assert.equal(wrappedContext.ledger_count, 9);
+
+    const directSimilar = await invoke('findSimilarIncidents', {
+      cluster: 'bench-clear-change',
+    });
+    assert.equal(directSimilar.status, 'SUCCESS');
+    assert.ok(directSimilar.count >= 1);
+    assert.ok(
+      directSimilar.scenarios.every(
+        (scenario) =>
+          scenario.synthetic === true &&
+          scenario.label === BENCHMARK_LABEL,
+      ),
+    );
+
+    const wrappedSimilar = await invoke('findSimilarIncidents', {
+      inputs: { cluster: 'bench-clear-change' },
+    });
+    assert.equal(wrappedSimilar.status, 'SUCCESS');
+    assert.equal(wrappedSimilar.count, directSimilar.count);
+
+    const missingId = await invoke('getIncidentContext', {});
+    assert.equal(missingId.status, 'ERROR');
+    assert.match(missingId.message, /incidentId is required/);
+  });
+
+  await t.test('generateHypotheses falls back safely and works with the LLM path', async () => {
+    llmShouldFail = true;
+    const fallback = await invoke('generateHypotheses');
+    assert.equal(fallback.status, 'SUCCESS');
+    assert.equal(fallback.source, 'mock');
+    assert.equal(fallback.model, 'deterministic-mock');
+    assert.equal(fallback.fallback_used, true);
+    assert.equal(fallback.hypotheses.length, 3);
+    assert.deepEqual(
+      fallback.hypotheses.map((hypothesis) => hypothesis.rank),
+      [1, 2, 3],
+    );
+
+    llmShouldFail = false;
+    const generated = await invoke('generateHypotheses');
+    assert.equal(generated.status, 'SUCCESS');
+    assert.equal(generated.source, 'llm');
+    assert.equal(generated.model, 'claude-sonnet-4-6');
+    assert.equal(generated.fallback_used, false);
+    assert.equal(generated.fallback_reason, null);
+    assert.equal(generated.hypotheses.length, 3);
+    assert.deepEqual(
+      generated.hypotheses.map((hypothesis) => hypothesis.rank),
+      [1, 2, 3],
+    );
+    assert.equal(
+      generated.hypotheses[0].hypothesis_id,
+      'hypothesis_checkout_v2140',
+    );
+    assert.ok(generated.hypotheses[0].confidence > 0.5);
+    assert.ok(
+      generated.hypotheses[0].citations.some(
+        (citation) =>
+          citation.fact_id === 'fact_deploy_root_001' &&
+          citation.stance === 'supports',
+      ),
+    );
+  });
+
+  await t.test('getProposal stores the proposal and getPostmortem reflects decisions', async () => {
+    const proposalResult = await invoke('getProposal');
+    assert.equal(proposalResult.status, 'SUCCESS');
+    assert.equal(proposalResult.needs_run, false);
+    assert.ok(proposalResult.proposal);
+    assert.equal(proposalResult.source, 'llm');
+    assert.equal(proposalResult.model, 'claude-sonnet-4-6');
+    assert.equal(proposalResult.fallback_used, false);
+    assert.equal(
+      proposalResult.proposal.hypothesis_id,
+      proposalResult.top_hypothesis.hypothesis_id,
+    );
+    assert.equal(proposalResult.proposal.action, 'rollback');
+    assert.equal(proposalResult.proposal.target, 'checkout-service');
+    assert.ok(proposalResult.proposal.blast_radius.length > 0);
+    assert.match(proposalResult.proposal.instructions, /checkout-service/i);
+
+    const beforeDecision = await invoke('getPostmortem');
+    assert.equal(beforeDecision.status, 'SUCCESS');
+    assert.equal(beforeDecision.available, true);
+    assert.match(beforeDecision.markdown, /Postmortem/i);
+    assert.equal(beforeDecision.postmortem.decision_lineage.length, 0);
+
+    const decision = await invoke('recordDecision', {
+      proposal_id: proposalResult.proposal.proposal_id,
+      decision: 'approve',
+      note: 'Approved during runtime test',
+    });
+    assert.equal(decision.status, 'SUCCESS');
+    assert.equal(decision.audit.decision, 'approve');
+    assert.equal(decision.audit.decided_by, 'account-123');
+    assert.equal(decision.audit.note, 'Approved during runtime test');
+    assert.equal(
+      decision.audit.proposal_id,
+      proposalResult.proposal.proposal_id,
+    );
+
+    const auditLog = await invoke('getAuditLog');
+    assert.equal(auditLog.status, 'SUCCESS');
+    assert.equal(auditLog.count, 1);
+    assert.equal(auditLog.audits[0].audit_id, decision.audit.audit_id);
+
+    const afterDecision = await invoke('getPostmortem');
+    assert.equal(afterDecision.status, 'SUCCESS');
+    assert.equal(afterDecision.available, true);
+    assert.equal(afterDecision.postmortem.decision_lineage.length, 1);
+    assert.equal(
+      afterDecision.postmortem.decision_lineage[0].decision,
+      'approve',
+    );
+    assert.equal(
+      afterDecision.postmortem.decision_lineage[0].note,
+      'Approved during runtime test',
+    );
+    assert.match(afterDecision.markdown, /Approved during runtime test/);
+  });
+
+  await t.test('publishPostmortemToConfluence uses valid routes and page URLs', async () => {
+    const postmortem = await invoke('getPostmortem');
+    const markdown = postmortem.markdown;
+
+    confluenceSpace = { id: '42', key: 'OPS', name: 'Operations' };
+    nextCreatedPage = {
+      id: '9001',
+      title: 'Postmortem: 2026-12-18',
+      _links: {
+        base: 'https://example.atlassian.net/wiki',
+        webui: '/spaces/OPS/pages/9001',
+      },
+    };
+
+    const published = await invoke('publishPostmortemToConfluence', {
+      spaceKey: 'OPS',
+      title: 'Postmortem: 2026-12-18',
+      postmortemMarkdown: markdown,
+    });
+    assert.equal(published.status, 'SUCCESS');
+    assert.equal(published.pageId, '9001');
+    assert.equal(published.pageTitle, 'Postmortem: 2026-12-18');
+    assert.equal(published.spaceKey, 'OPS');
+    assert.equal(
+      published.pageUrl,
+      'https://example.atlassian.net/wiki/spaces/OPS/pages/9001',
+    );
+
+    const createCall = fetchCalls.find(
+      (call) =>
+        call.type === 'fpp' &&
+        call.remote === 'confluence' &&
+        call.path === '/wiki/api/v2/pages' &&
+        call.method === 'POST',
+    );
+    assert.ok(createCall);
+    const createBody = JSON.parse(createCall.body);
+    assert.equal(createBody.spaceId, '42');
+    assert.equal(createBody.title, 'Postmortem: 2026-12-18');
+    assert.equal(createBody.body.representation, 'storage');
+    assert.match(createBody.body.value, /<p>/);
+
+    // Without _links.base, fall back to the resolver context's siteUrl.
+    nextCreatedPage = { id: '9002', title: 'Fallback' };
+    const fallback = await invoke(
+      'publishPostmortemToConfluence',
+      {
+        spaceKey: 'OPS',
+        title: 'Fallback Postmortem',
+        postmortemMarkdown: markdown,
+      },
+      { context: { siteUrl: 'https://tenant.atlassian.net' } },
+    );
+    assert.equal(fallback.status, 'SUCCESS');
+    assert.equal(fallback.pageId, '9002');
+    assert.equal(
+      fallback.pageUrl,
+      'https://tenant.atlassian.net/wiki/spaces/42/pages/9002',
+    );
+
+    // An absolute _links.webui is used verbatim.
+    nextCreatedPage = {
+      id: '9003',
+      title: 'Absolute',
+      _links: { webui: 'https://docs.example.com/pages/9003' },
+    };
+    const absolute = await invoke('publishPostmortemToConfluence', {
+      spaceKey: 'OPS',
+      title: 'Absolute Postmortem',
+      postmortemMarkdown: markdown,
+    });
+    assert.equal(absolute.status, 'SUCCESS');
+    assert.equal(absolute.pageUrl, 'https://docs.example.com/pages/9003');
+
+    const invalid = await invoke('publishPostmortemToConfluence', {});
+    assert.equal(invalid.status, 'ERROR');
+    assert.match(invalid.message, /spaceKey is required/);
+  });
+
+  await t.test('runBenchmark completes all five scenarios without mutating storage', async () => {
+    const snapshotBefore = JSON.stringify(Array.from(kvStore.entries()).sort());
+    let completed = [];
+    const seenScenarioIds = [];
+    const mergedResults = [];
+    let finalResult = null;
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const result = await invoke('runBenchmark', {
+        completed_scenario_ids: completed,
+      });
+      assert.equal(result.status, 'SUCCESS');
+      assert.equal(result.label, BENCHMARK_LABEL);
+      for (const scenarioResult of result.results) {
+        seenScenarioIds.push(scenarioResult.scenario_id);
+        mergedResults.push(scenarioResult);
+      }
+      completed = result.completed_scenario_ids;
+      finalResult = result;
+      if (result.done) {
+        assert.deepEqual(result.remaining_scenario_ids, []);
+        break;
+      }
+      assert.ok(result.remaining_scenario_ids.length > 0);
+    }
+
+    assert.ok(finalResult);
+    assert.equal(finalResult.done, true);
+    assert.equal(finalResult.remaining_scenario_ids.length, 0);
+    assert.deepEqual(
+      Array.from(new Set(seenScenarioIds)).sort(),
+      [
+        'bench_clear',
+        'bench_decoy',
+        'bench_remediation',
+        'bench_rollback_trap',
+        'bench_weak',
+      ],
+    );
+    assert.equal(finalResult.completed_scenario_ids.length, 5);
+    assert.equal(
+      finalResult.metrics.scenario_count,
+      finalResult.results.length,
+    );
+    assert.equal(summarizeBenchmarkResults(mergedResults).scenario_count, 5);
+    assert.equal(
+      JSON.stringify(Array.from(kvStore.entries()).sort()),
+      snapshotBefore,
+    );
+  });
+
+  await t.test('resetDemoData clears the ledger and clears run/proposal state', async () => {
+    const reset = await invoke('resetDemoData');
+    assert.equal(reset.status, 'SUCCESS');
+    assert.ok(reset.cleared >= 9);
+
+    const ledger = await invoke('getLedger');
+    assert.equal(ledger.status, 'SUCCESS');
+    assert.equal(ledger.facts.length, 0);
+    assert.equal(ledger.count, 0);
+
+    const counts = await invoke('getFactSourceCounts');
+    assert.deepEqual(
+      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
+      { seeded: 0, imported: 0, total: 0 },
+    );
+
+    const proposal = await invoke('getProposal');
+    assert.equal(proposal.status, 'SUCCESS');
+    assert.equal(proposal.proposal, null);
+    assert.equal(proposal.needs_run, true);
+
+    const postmortem = await invoke('getPostmortem');
+    assert.equal(postmortem.status, 'SUCCESS');
+    assert.equal(postmortem.available, false);
+
+    // The append-only audit log is not deleted by a ledger reset.
+    const auditLog = await invoke('getAuditLog');
+    assert.equal(auditLog.status, 'SUCCESS');
+    assert.equal(auditLog.count, 1);
+
+    // Loading again must work after a reset.
+    const reload = await invoke('loadDemoScenario');
+    assert.equal(reload.status, 'SUCCESS');
+    assert.equal(reload.count, 6);
+    const reloadedLedger = await invoke('getLedger');
+    assert.equal(reloadedLedger.count, 6);
+  });
+});
