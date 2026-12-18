@@ -184,7 +184,7 @@ export function assertKeyFitsStorage(key) {
  */
 export function assertFactFitsStorage(fact) {
   const serialized = JSON.stringify(fact);
-  const bytes = new TextEncoder().encode(serialized).length;
+  const bytes = Buffer.byteLength(serialized, "utf8");
   if (bytes > MAX_STORED_VALUE_BYTES) {
     throw new RangeError(
       `Fact ${fact && fact.fact_id ? fact.fact_id : '<unknown>'} is ${bytes} bytes; ` +

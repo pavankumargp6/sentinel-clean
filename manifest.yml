@@ -89,4 +89,5 @@ permissions:
     - read:graph:issue:jira
     - read:confluence-content.all
     - write:page:confluence
+    - read:space:confluence
     - storage:app
