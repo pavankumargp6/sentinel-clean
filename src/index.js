@@ -954,9 +954,9 @@ async function getStoredRunSummary() {
  * @param {string} payload.inputs.incidentId - Incident identifier (currently unused; returns full ledger)
  * @returns {Promise<object>} Context object
  */
-resolver.define('getIncidentContext', async (request) => {
+export async function getIncidentContext(payload = {}) {
   try {
-    const { incidentId } = resolverInputs(request);
+    const { incidentId } = resolverInputs(payload);
     // incidentId is accepted for future filtering; currently returns full ledger
     if (typeof incidentId !== 'string' || incidentId.trim().length === 0) {
       return {
@@ -984,7 +984,12 @@ resolver.define('getIncidentContext', async (request) => {
     console.error('getIncidentContext failed:', error);
     return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
   }
-});
+}
+
+// Kept as a resolver too so the UI (and existing callers) can invoke it via
+// @forge/bridge. Rovo/MCP actions call the exported function directly because
+// action functions bypass the resolver envelope.
+resolver.define('getIncidentContext', async (request) => getIncidentContext(request));
 
 /**
  * Finds similar synthetic benchmark scenarios by cluster/service overlap.
@@ -996,9 +1001,9 @@ resolver.define('getIncidentContext', async (request) => {
  * @param {string} [payload.inputs.service] - Filter by service scope
  * @returns {Promise<object>} Matching scenarios
  */
-resolver.define('findSimilarIncidents', async (request) => {
+export async function findSimilarIncidents(payload = {}) {
   try {
-    const { cluster, service } = resolverInputs(request);
+    const { cluster, service } = resolverInputs(payload);
     const scenarios = buildBenchmarkScenarios();
 
     let filtered = scenarios;
@@ -1051,7 +1056,9 @@ resolver.define('findSimilarIncidents', async (request) => {
     console.error('findSimilarIncidents failed:', error);
     return { status: 'ERROR', message: error instanceof Error ? error.message : String(error) };
   }
-});
+}
+
+resolver.define('findSimilarIncidents', async (request) => findSimilarIncidents(request));
 
 // ---------------------------------------------------------------------------
 // Import from Jira/Confluence (read-only)

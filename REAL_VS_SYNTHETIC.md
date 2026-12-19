@@ -7,7 +7,7 @@
 ## Real (Production-Grade, Tested in Isolation)
 
 ### Pure Functions (No Forge Runtime Required)
-All tested with `node:test` — 147 tests pass.
+All tested with `node:test` — 158 tests pass.
 
 | Module | Function | Real? | Evidence |
 |--------|----------|-------|----------|
@@ -104,8 +104,8 @@ All tested with `node:test` — 147 tests pass.
 ### Rovo/MCP Tool Responses
 | Tool | `synthetic` Flag | Notes |
 |------|------------------|-------|
-| `get_incident_context` | `false` | Real ledger + stored run |
-| `find_similar_incidents` | `true` | Always returns benchmark summaries |
+| `get-incident-context-action` | `false` | Real ledger + stored run |
+| `find-similar-incidents-action` | `true` | Always returns benchmark summaries |
 
 ---
 
@@ -150,11 +150,11 @@ All tested with `node:test` — 147 tests pass.
 | Import never overwrites existing facts | `test/import.test.js` (14 tests) |
 | MCP tools return `synthetic: true` | `test/mcpTools.test.js` (14 tests) |
 | Resolver empty states return SUCCESS/ERROR | `test/resolverEmptyStates.test.js` (16 tests) |
-| Live Forge LLM integration | **UNVERIFIED** — requires deploy |
-| Live Jira/Confluence import | **UNVERIFIED** — requires second site |
-| Live Confluence publish | **UNVERIFIED** — requires second site |
-| Rovo agent behavior with live LLM | **UNVERIFIED** — requires admin enablement |
-| MCP server external client connection | **UNVERIFIED** — requires admin enablement |
+| Live Forge LLM integration | **VERIFIED** — deployed app generated 3 hypotheses with `claude-sonnet-4-6` |
+| Live Jira/Confluence import | **UNVERIFIED** — mocked runtime tests pass; live permissions/site check pending |
+| Live Confluence publish | **UNVERIFIED** — mocked runtime tests pass; live writable space check pending |
+| Rovo agent behavior with live LLM | **CODE + LINT VERIFIED; LIVE UNVERIFIED** — requires Rovo enablement and selecting the Sentinel agent |
+| MCP server external client connection | **CODE + LINT VERIFIED; LIVE UNVERIFIED** — requires admin enablement |
 
 ---
 

@@ -21,14 +21,14 @@
 
 ### 0:30–1:00 — Load Demo Scenario (Technical Implementation)
 **Action:** Click **Load demo scenario**
-**Say:** "Deterministic fact IDs — loading twice overwrites the same keys, no duplicates. 11 facts: alert, root deploy, Jira change, decoy deploy, runbook step, remediation action — plus 5 imported from Jira/Confluence in the full demo."
-**Show:** Evidence tab → 11 rows in `DynamicTable`, source badges (Demo/Jira/Confluence)
+**Say:** "Deterministic fact IDs — loading twice overwrites the same keys, no duplicates. 6 demo facts: alert, root deploy, Jira change, decoy deploy, runbook step, remediation action. Imported Jira/Confluence facts appear alongside them with their own source badges."
+**Show:** Evidence tab → 6 demo rows in `DynamicTable`, source badges (Seeded/Imported/Total)
 
 ### 1:00–1:45 — Run Hypothesis Engine (Innovation, Technical)
-**Action:** Click **Run Hypothesis Engine** → wait for 5 hypotheses
+**Action:** Click **Run Hypothesis Engine** → wait for 3 scored hypotheses
 **Say:** "Forge LLM (Claude) generates hypotheses when available. If it fails — network, timeout, malformed JSON — we fall back to a deterministic mock. The mock is NOT the product; it's the safety net. Scoring is ALWAYS pure JavaScript."
 **Show:** 
-- Hypotheses tab → 5 scored hypotheses
+- Hypotheses tab → 3 scored hypotheses
 - Confidence lozenges (Green ≥0.7, Yellow ≥0.4, Red <0.4)
 - Evidence citations with "Blocked: X hallucinated facts"
 - Source badge: "LLM" (green) or "Mock fallback" (warning)
@@ -90,13 +90,13 @@
 
 ## Demo Checklist (Pre-Flight)
 
-- [ ] `npm test` passes (147 tests)
+- [ ] `npm test` passes (158 tests)
 - [ ] `npm run lint` passes
 - [ ] `forge deploy` completed
 - [ ] `forge install --upgrade` completed
 - [ ] App opens in Jira left nav
 - [ ] Onboarding message visible
-- [ ] Demo scenario loads 11 facts
+- [ ] Demo scenario loads 6 facts
 - [ ] Hypothesis engine runs (LLM or mock)
 - [ ] Proposal generates and can be approved
 - [ ] Audit log shows decision
@@ -111,7 +111,7 @@
 
 | Failure | Fallback |
 |---------|----------|
-| Forge LLM unavailable | Mock fallback — shows "Mock fallback" badge, still scores 5 hypotheses |
+| Forge LLM unavailable | Mock fallback — shows "LLM fallback used" notice, still scores 3 hypotheses |
 | Confluence publish 403 | Show error message — "Access denied: you do not have permission" (graceful) |
 | Jira import 404 | Show "No issues found" — not a crash |
 | Benchmark times out | Show partial results — "X scenario(s) still pending" |

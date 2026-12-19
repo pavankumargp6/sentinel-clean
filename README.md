@@ -138,7 +138,7 @@ cd sentinel-clean
 npm install
 
 # Local verification (no Forge CLI auth needed)
-npm test              # 147 tests pass
+npm test              # 158 tests pass
 npm run lint          # ESLint passes
 node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
 git diff --check      # No whitespace errors
@@ -157,7 +157,8 @@ forge install --upgrade
 |-------|---------|
 | `read:jira-work` | Read Jira issues for import |
 | `read:graph:issue:jira` | Teamwork Graph query |
-| `read:confluence-content.all` | Read Confluence pages for runbook import |
+| `read:page:confluence` | Read Confluence pages for runbook import |
+| `read:space:confluence` | Resolve Confluence space key to numeric space ID |
 | `write:page:confluence` | Create postmortem pages |
 | `storage:app` | `@forge/kvs` fact ledger, runs, audit log |
 
@@ -165,11 +166,13 @@ forge install --upgrade
 | Module | Key | Purpose |
 |--------|-----|---------|
 | `jira:globalPage` | `sentinel-clean-global-page` | Main UI |
-| `function` | `resolver` | All backend resolvers |
+| `function` | `resolver` | Main backend resolver handler (16 resolvers) |
+| `function` | `getIncidentContext`, `findSimilarIncidents` | Direct action handlers for Rovo/MCP |
 | `llm` | `sentinel-llm` | Forge LLM (Claude) |
-| `action` | `get_incident_context`, `find_similar_incidents` | Rovo/MCP tools |
+| `action` | `get-incident-context-action`, `find-similar-incidents-action` | Rovo/MCP tools |
 | `rovo:mcp` | `sentinel-mcp` | MCP server exposing tools |
 | `rovo:agent` | `sentinel-agent` | Custom Rovo agent "Sentinel" |
+| `app.rovo` | `tag: sentinel` | Rovo discovery metadata (required for `rovo:mcp`) |
 
 ---
 
@@ -213,8 +216,8 @@ forge install --upgrade
 | Time | Action | Judging Criteria |
 |------|--------|------------------|
 | **0:00–0:30** | **Open app** → shows onboarding message → click **Load demo scenario** | *First-run experience, empty-state handling* |
-| **0:30–1:00** | **Evidence tab** → 11 facts with source badges (Demo/Jira/Confluence) → click cluster links | *Fact-ledger, deterministic IDs, evidence clusters* |
-| **1:00–1:45** | **Hypotheses tab** → click **Run Hypothesis Engine** → 5 scored hypotheses with confidence, evidence, status | *LLM + deterministic scoring, hallucination guard, remediation guard* |
+| **0:30–1:00** | **Evidence tab** → 6 demo facts with source badges (Demo/Jira/Confluence) → click cluster links | *Fact-ledger, deterministic IDs, evidence clusters* |
+| **1:00–1:45** | **Hypotheses tab** → click **Run Hypothesis Engine** → scored hypotheses with confidence, evidence, status | *LLM + deterministic scoring, hallucination guard, remediation guard* |
 | **1:45–2:30** | **Proposal tab** → click **Get Remediation Proposal** → shows rollback/restart with blast radius → **Approve** | *Proposal from top hypothesis, human-in-the-loop, blast radius* |
 | **2:30–3:00** | **Audit tab** → append-only decision with confidence, evidence, note | *Audit trail, accountability* |
 | **3:00–3:30** | **Postmortem tab** → click **Generate Postmortem** → Markdown with 6 sections → **Publish to Confluence** | *Postmortem from stored data only, Confluence Storage Format* |
@@ -235,13 +238,13 @@ Sentinel is built entirely on **Forge UI Kit 2** and **Forge Functions** with th
 
 | Forge Feature | Usage in Sentinel |
 |---------------|-------------------|
-| **Custom UI (UI Kit 2)** | `jira:globalPage` module with `Tabs`, `DynamicTable`, `Lozenge`, `SectionMessage`, `CodeBlock`, `TextArea`, `Button`, `TextField` — no raw React components |
-| **Forge Functions (Resolvers)** | All backend logic in `src/index.js` — 14 resolvers including `loadDemoScenario`, `generateHypotheses`, `getProposal`, `recordDecision`, `getPostmortem`, `runBenchmark`, `importJiraIssues`, `importConfluenceRunbook`, `publishPostmortemToConfluence`, `getIncidentContext`, `findSimilarIncidents`, `resetDemoData` |
+| **UI Kit 2** | `jira:globalPage` module with `Tabs`, `DynamicTable`, `Lozenge`, `SectionMessage`, `CodeBlock`, `TextArea`, `Button`, `Textfield`, `Label`, `Stack`, `Inline`, `Box` — no raw HTML elements in `src/frontend/index.jsx` |
+| **Forge Functions (Resolvers)** | All backend logic in `src/index.js` — 16 resolvers including `loadDemoScenario`, `generateHypotheses`, `getProposal`, `recordDecision`, `getPostmortem`, `runBenchmark`, `importJiraIssues`, `importConfluenceRunbook`, `getFactSourceCounts`, `publishPostmortemToConfluence`, `getIncidentContext`, `findSimilarIncidents`, `resetDemoData` |
 | **Forge KVS (`@forge/kvs`)** | Fact ledger (deterministic keys), index, stored run, proposal pointer, audit log — versioned index, orphan sweep, FAIL_IF_EXISTS for append-only |
 | **Forge LLM** | `llm` module with `claude` model — generates hypotheses; deterministic mock fallback in `src/mockLLM.js` when unavailable |
 | **Forge API (`@forge/api`)** | `api.asUser().requestJira()` for Jira Search, `api.asUser().requestConfluence()` for page read/create, `api.asUser().requestTeamworkGraph()` for GraphQL |
-| **Action Module** | `get_incident_context` and `find_similar_incidents` — read-only tools for Rovo/MCP |
-| **Rovo MCP (`rovo:mcp`)** | Exposes the two actions as MCP tools for external clients |
+| **Action Module** | `get-incident-context-action` and `find-similar-incidents-action` — read-only tools for Rovo/MCP, backed by exported `getIncidentContext` / `findSimilarIncidents` function handlers |
+| **Rovo MCP (`rovo:mcp`)** | Exposes the two actions as MCP tools for external clients; `app.rovo` metadata declares tag/description/keywords |
 | **Rovo Agent (`rovo:agent`)** | Custom agent "Sentinel" with strict prompt: only answer from tools, cite fact IDs, say "insufficient evidence" when unsure |
 | **Storage Scope** | `storage:app` for KVS |
 | **Egress** | **None declared** — all product APIs via `api.asUser()` (internal Atlassian endpoints) |
@@ -257,9 +260,9 @@ Sentinel targets **software engineering teams** running incident response in Jir
 
 | Bonus Category | Proof in Repo |
 |----------------|---------------|
-| **Rovo Agent** | `manifest.yml` → `rovo:agent` module `sentinel-agent` with prompt enforcing citation discipline and "insufficient evidence" fallback; `src/index.js` lines 770-840 define `getIncidentContext` and `findSimilarIncidents` tools |
-| **MCP Server** | `manifest.yml` → `rovo:mcp` module `sentinel-mcp` exposing the same two actions; tools return summaries (not raw payloads) with `synthetic: true` labels |
-| **Teamwork Graph** | `src/index.js` line 100 — `testTwgRead` resolver executes `api.asUser().requestTeamworkGraph()` with minimal query; scope `read:graph:issue:jira` declared; returns `{ status: "SUCCESS" }` in tests |
+| **Rovo Agent** | `manifest.yml` → `rovo:agent` module `sentinel-agent` with prompt enforcing citation discipline and "insufficient evidence" fallback; `src/index.js` exports `getIncidentContext` and `findSimilarIncidents` action handlers backed by dedicated function modules |
+| **MCP Server** | `manifest.yml` → `rovo:mcp` module `sentinel-mcp` exposing the same two actions plus `app.rovo` discovery metadata; tools return summaries (not raw payloads) with `synthetic: true` labels |
+| **Teamwork Graph** | `src/index.js` — `testTwgRead` resolver executes `api.asUser().requestTeamworkGraph()` with minimal query; scope `read:graph:issue:jira` declared; returns `{ status: "SUCCESS" }` in tests |
 
 ---
 
@@ -268,9 +271,9 @@ Sentinel targets **software engineering teams** running incident response in Jir
 | # | View | Key Elements to Capture |
 |---|------|------------------------|
 | 1 | **Onboarding / Empty State** | Welcome message, "Load demo scenario" button, empty facts table |
-| 2 | **Incident Tab** | Quick actions, Import Jira/Confluence forms, "How Sentinel Scores" panel (10 rules) |
-| 3 | **Evidence Tab** | 11 facts in `DynamicTable`, source badges (Demo/Jira/Confluence), cluster/environment columns |
-| 4 | **Hypotheses Tab** | 5 scored hypotheses, confidence lozenges (green/yellow/red), evidence citations with "Blocked: X hallucinated" |
+| 2 | **Incident Tab** | Quick actions, Import Jira/Confluence forms, "How Sentinel Scores" panel |
+| 3 | **Evidence Tab** | 6 demo facts in `DynamicTable`, source badges (Demo/Jira/Confluence), cluster/environment columns |
+| 4 | **Hypotheses Tab** | Scored hypotheses, confidence lozenges (green/yellow/red), evidence citations with "Blocked: X hallucinated" |
 | 5 | **Hypotheses Tab (Mock Fallback)** | Warning banner: "This run used the deterministic mock instead of Forge LLM" |
 | 6 | **Proposal Tab** | Remediation card: action/target, confidence lozenge, blast radius table, instructions/diff code blocks |
 | 7 | **Proposal Decision** | Approve/Reject buttons, note textarea, success toast with audit ID |
@@ -298,9 +301,9 @@ git diff --check
 # 2. Deploy to development environment
 forge deploy --non-interactive -e development
 
-# 3. Install on the target site (major version due to write:page:confluence)
+# 3. Install on the target site (major version due to new Confluence scopes)
 forge install --upgrade
-# → Follow prompts: select site URL, select product (Jira), confirm scope upgrade
+# → Follow prompts: select site URL, select product (Jira/Confluence), confirm scope upgrade
 
 # 4. Get the install link (for sharing)
 forge install --upgrade --site <YOUR_SITE_URL> --product jira --environment development --non-interactive
@@ -314,8 +317,8 @@ forge install --upgrade --site <YOUR_SITE_URL> --product jira --environment deve
 ### Verification After Install
 1. Open the app in Jira left nav → "Sentinel"
 2. Verify onboarding message appears
-3. Click **Load demo scenario** → 11 facts load
-4. Click **Run Hypothesis Engine** → 5 hypotheses scored
+3. Click **Load demo scenario** → 6 demo facts load
+4. Click **Run Hypothesis Engine** → hypotheses are scored
 5. Complete the demo script above
 
 ---
@@ -324,13 +327,13 @@ forge install --upgrade --site <YOUR_SITE_URL> --product jira --environment deve
 
 | Claim | Status | Evidence Gap |
 |-------|--------|--------------|
-| "Rovo agent answers from ledger and cites fact IDs" | **UNVERIFIED** | Requires admin enablement in Forge Console + Rovo Studio agent creation; not tested end-to-end |
-| "MCP tools return summaries, not raw payloads" | **CODE ONLY** | `src/index.js` lines 770-840 show the shape, but live Rovo/MCP integration not verified |
-| "Confluence publish creates correctly formatted page" | **CODE + UNIT TESTS** | `src/confluenceFormat.js` has 22 pure-function tests; live API call not verified |
-| "Jira/Confluence import works with real data" | **CODE + MOCK TESTS** | `test/import.test.js` mocks `api.asUser().requestJira/Confluence`; live permissions/pagination not tested |
-| "Benchmark accuracy on live LLM" | **UNVERIFIED** | Synthetic fixtures only; mock fallback excluded from accuracy |
+| "Rovo agent answers from ledger and cites fact IDs" | **CODE + LINT VERIFIED; LIVE CHAT UNVERIFIED** | Action handlers are exported and `forge lint` reports no issues; requires Rovo admin enablement + selecting the Sentinel agent in Rovo Studio to verify live chat |
+| "MCP tools return summaries, not raw payloads" | **CODE + LINT VERIFIED; LIVE CLIENT UNVERIFIED** | `src/index.js` exported action handlers return the summary shapes; live Rovo MCP / third-party client connection not yet exercised |
+| "Confluence publish creates correctly formatted page" | **CODE + UNIT TESTS; LIVE UNVERIFIED** | `src/confluenceFormat.js` and resolver mock tests pass; live API call with a writable space not verified |
+| "Jira/Confluence import works with real data" | **CODE + MOCK TESTS; LIVE UNVERIFIED** | `test/import.test.js` and `test/resolverRuntime.test.js` mock product APIs; live permissions/pagination not verified |
+| "Benchmark accuracy on live LLM" | **LIVE DEMO PATH VERIFIED; SYNTHETIC FIXTURES ONLY** | Seen 5/5 benchmark pass with Forge LLM in the deployed app; fixtures are developer-authored synthetic scenarios |
 | "Data isolation between sites" | **BY DESIGN** | Forge KVS is per-installation; not empirically tested on two sites |
-| "Runs on Atlassian eligibility preserved" | **NO EGRESS DECLARED** | `manifest.yml` has no `egress` section; `forge eligibility` not run |
+| "Runs on Atlassian eligibility preserved" | **VERIFIED** | `forge eligibility` reports v7.1.0 eligible for Runs on Atlassian |
 
 > All **UNVERIFIED** items are explicitly marked in `VERIFICATION.md` and `INSTALL_TEST.md §8` requiring a second Atlassian site for manual verification.
 

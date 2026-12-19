@@ -10,21 +10,64 @@ modules:
   function:
     - key: resolver
       handler: index.handler
+    - key: getIncidentContext
+      handler: index.getIncidentContext
+    - key: findSimilarIncidents
+      handler: index.findSimilarIncidents
   action:
     - key: get-incident-context-action
       name: Get Incident Context
-      function: resolver
+      function: getIncidentContext
       actionVerb: GET
-      description: Retrieves the evidence ledger for a specific incident.
+      description: Retrieves the evidence ledger and stored run summary for a specific incident.
+      inputs:
+        incidentId:
+          title: Incident ID
+          type: string
+          required: true
+          description: "The incident identifier (e.g., stored run ID or alert reference)"
     - key: find-similar-incidents-action
       name: Find Similar Incidents
-      function: resolver
+      function: findSimilarIncidents
       actionVerb: GET
-      description: Finds past incidents with similar symptoms.
+      description: Finds past incidents with similar symptoms using synthetic benchmark scenarios.
+      inputs:
+        cluster:
+          title: Cluster
+          type: string
+          required: false
+          description: "Filter by evidence cluster (e.g., 'change-checkout-v2.14.0')"
+        service:
+          title: Service
+          type: string
+          required: false
+          description: "Filter by service scope (e.g., 'checkout-service')"
   rovo:mcp:
     - key: sentinel-mcp
       name: Sentinel MCP Tools
       tools:
+        - get-incident-context-action
+        - find-similar-incidents-action
+  rovo:agent:
+    - key: sentinel-agent
+      name: Sentinel
+      description: "Answers only from ledger and audit data; cites fact IDs; says 'insufficient evidence' when unsure."
+      prompt: |
+        You are Sentinel, an incident-analysis assistant for the Atlassian workspace.
+        You have access to two actions:
+        - get-incident-context-action: returns the fact ledger and stored run summary for an incident. It requires an incidentId.
+        - find-similar-incidents-action: returns synthetic benchmark scenarios matching an optional cluster and/or service.
+
+        RULES:
+        - Only answer using data returned by your actions. Never hallucinate.
+        - Cite every fact ID you reference (e.g., "fact_deploy_root_001").
+        - If the actions return no data or low confidence (< 0.5), say "insufficient evidence".
+        - Do not mention internal implementation details (KVS keys, scoring internals).
+        - Synthetic benchmark scenarios are labelled "synthetic" — note this in answers.
+      conversationStarters:
+        - Show the evidence ledger for incident INC-1
+        - Find similar past incidents
+      actions:
         - get-incident-context-action
         - find-similar-incidents-action
   llm:
@@ -40,6 +83,13 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/58f3aa11-4304-478a-b553-fd400d59ace0
+  rovo:
+    tag: sentinel
+    description: Evidence-first incident analysis, root-cause hypotheses, audit trails, and postmortems
+    keywords:
+      - incident-analysis
+      - root-cause
+      - postmortem
 permissions:
   scopes:
     - read:jira-work

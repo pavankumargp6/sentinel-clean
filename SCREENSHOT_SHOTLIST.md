@@ -10,8 +10,8 @@
 |---|----------|------|--------------|
 | 01 | `01-onboarding-empty-state.png` | Onboarding / Empty State | Welcome `SectionMessage`, "Load demo scenario" button, empty facts table with guidance text |
 | 02 | `02-incident-tab.png` | Incident Tab | Quick actions (Load/Reset), Jira import form, Confluence import form, "How Sentinel Scores" panel (10 rules) |
-| 03 | `03-evidence-tab.png` | Evidence Tab | `DynamicTable` with 11 facts, columns: Fact ID, Type, Cluster, Environment, Source, Summary; source badges (Demo/Jira/Confluence) |
-| 04 | `04-hypotheses-tab.png` | Hypotheses Tab | 5 scored hypotheses, confidence lozenges (green/yellow/red), evidence citations, source badge "LLM" |
+| 03 | `03-evidence-tab.png` | Evidence Tab | `DynamicTable` with 6 demo facts (+ imported facts), source badges (Seeded/Imported/Total) |
+| 04 | `04-hypotheses-tab.png` | Hypotheses Tab | 3 scored hypotheses, confidence lozenges (green/yellow/red), evidence citations, source badge "LLM" |
 | 05 | `05-hypotheses-mock-fallback.png` | Hypotheses Tab (Mock) | Warning `SectionMessage`: "This run used the deterministic mock instead of Forge LLM", source badge "Mock fallback" (warning) |
 | 06 | `06-proposal-tab.png` | Proposal Tab | Remediation card: action/target, confidence lozenge, blast radius table, instructions + diff code blocks |
 | 07 | `07-proposal-decision.png` | Proposal Decision | Approve/Reject buttons, note `TextArea`, success toast with audit ID |
@@ -113,6 +113,6 @@ screenshots/
 
 ## Video Thumbnail (if recording demo)
 
-- Frame at 1:15 (Hypotheses tab with 5 scored results)
+- Frame at 1:15 (Hypotheses tab with 3 scored results)
 - Or 3:15 (Postmortem with full Markdown)
 - Title overlay: "Sentinel Demo — 5 Minutes"

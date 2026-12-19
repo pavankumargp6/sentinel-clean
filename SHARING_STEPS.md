@@ -18,9 +18,9 @@ git diff --check
 # 2. Deploy to development environment
 forge deploy --non-interactive -e development
 
-# 3. Install with upgrade (major version due to write:page:confluence scope)
-# This command outputs the installation URL
-forge install --upgrade --site https://your-site.atlassian.net --product jira --environment development --non-interactive
+# 3. Install with upgrade (major version due to new Confluence scopes)
+# This command outputs the installation URL. Repeat for --product confluence.
+forge install --upgrade --site https://your-site.atlassian.net --product jira --environment development --non-interactive --confirm-scopes
 ```
 
 **Expected Output:**
@@ -67,22 +67,22 @@ Send the link to a colleague. They should:
 
 1. Click the link → lands on Jira with Sentinel app open
 2. See **onboarding message**: "Welcome to Sentinel... Click Load demo scenario"
-3. Click **Load demo scenario** → 11 facts appear in Evidence tab
-4. Click **Run Hypothesis Engine** → 5 hypotheses scored
+3. Click **Load demo scenario** → 6 facts appear in Evidence tab
+4. Click **Run Hypothesis Engine** → hypotheses are scored
 5. Complete the demo flow
 
 ---
 
 ## Scope Upgrade Note
 
-Because `write:page:confluence` was added (major version), **every install/upgrade requires user consent**:
+Because the manifest includes Confluence page/space scopes (`read:page:confluence`, `read:space:confluence`, `write:page:confluence`), **every install/upgrade requires user consent**:
 
 ```
 This app wants to:
-• Read and write Confluence pages (new)
+• Read Confluence pages and spaces
+• Create Confluence pages
 • Read Jira work
 • Read Teamwork Graph
-• Read Confluence content
 • Access app storage
 ```
 

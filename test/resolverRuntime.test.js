@@ -282,7 +282,11 @@ globalThis.__forge_fetch__ = async (requestInfo, path, init = {}) => {
 };
 
 // Import the resolver only after the Forge runtime globals are installed.
-const { handler } = await import('../src/index.js');
+const {
+  handler,
+  getIncidentContext: getIncidentContextAction,
+  findSimilarIncidents: findSimilarIncidentsAction,
+} = await import('../src/index.js');
 
 const INSTALLATION = {
   ari: 'ari:cloud:ecosystem::installation/test',
@@ -461,6 +465,47 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
     const missingId = await invoke('getIncidentContext', {});
     assert.equal(missingId.status, 'ERROR');
     assert.match(missingId.message, /incidentId is required/);
+  });
+
+  await t.test('exported Rovo/MCP action functions bypass the resolver envelope', async () => {
+    const directContext = await getIncidentContextAction({
+      incidentId: 'INC-77',
+      context: { moduleKey: 'get-incident-context-action' },
+    });
+    assert.equal(directContext.status, 'SUCCESS');
+    assert.equal(directContext.incident_id, 'INC-77');
+    assert.equal(directContext.ledger_count, 9);
+    assert.equal(directContext.synthetic, false);
+
+    const wrappedContext = await getIncidentContextAction({
+      inputs: { incidentId: 'INC-78' },
+    });
+    assert.equal(wrappedContext.status, 'SUCCESS');
+    assert.equal(wrappedContext.incident_id, 'INC-78');
+
+    const directSimilar = await findSimilarIncidentsAction({
+      service: 'checkout-service',
+      context: { moduleKey: 'find-similar-incidents-action' },
+    });
+    assert.equal(directSimilar.status, 'SUCCESS');
+    assert.ok(directSimilar.count >= 1);
+    assert.equal(directSimilar.synthetic, true);
+    assert.ok(
+      directSimilar.scenarios.every(
+        (scenario) =>
+          scenario.synthetic === true &&
+          scenario.label === BENCHMARK_LABEL &&
+          scenario.services.includes('checkout-service'),
+      ),
+    );
+
+    const emptySimilar = await findSimilarIncidentsAction();
+    assert.equal(emptySimilar.status, 'SUCCESS');
+    assert.ok(emptySimilar.count >= directSimilar.count);
+
+    const missingContext = await getIncidentContextAction();
+    assert.equal(missingContext.status, 'ERROR');
+    assert.match(missingContext.message, /incidentId is required/);
   });
 
   await t.test('generateHypotheses falls back safely and works with the LLM path', async () => {

@@ -31,18 +31,33 @@ Sentinel provides a complete incident analysis pipeline:
 | Module | Key | Purpose |
 |--------|-----|---------|
 | `jira:globalPage` | `sentinel-clean-global-page` | Main UI (UI Kit 2) |
-| `function` | `resolver` | 14 backend resolvers |
+| `function` | `resolver` | Main backend resolver handler (16 resolvers) |
+| `function` | `getIncidentContext` | Direct Rovo/MCP action handler |
+| `function` | `findSimilarIncidents` | Direct Rovo/MCP action handler |
 | `llm` | `sentinel-llm` | Forge LLM (Claude) for hypothesis generation |
-| `action` | `get_incident_context`, `find_similar_incidents` | Rovo/MCP tools |
+| `action` | `get-incident-context-action`, `find-similar-incidents-action` | Rovo/MCP tools |
 | `rovo:mcp` | `sentinel-mcp` | MCP server exposing tools |
 | `rovo:agent` | `sentinel-agent` | Custom Rovo agent "Sentinel" |
+
+### Rovo App Metadata (`app.rovo`)
+```yaml
+app:
+  rovo:
+    tag: sentinel
+    description: Evidence-first incident analysis, root-cause hypotheses, audit trails, and postmortems
+    keywords:
+      - incident-analysis
+      - root-cause
+      - postmortem
+```
 
 ### Scopes Declared
 | Scope | Purpose |
 |-------|---------|
 | `read:jira-work` | Jira issue search for import |
 | `read:graph:issue:jira` | Teamwork Graph query |
-| `read:confluence-content.all` | Confluence page read for runbook import |
+| `read:page:confluence` | Confluence page read for runbook import |
+| `read:space:confluence` | Resolve Confluence space key to numeric ID for publish |
 | `write:page:confluence` | Postmortem page creation |
 | `storage:app` | `@forge/kvs` for ledger, runs, audit |
 
@@ -57,7 +72,7 @@ Sentinel provides a complete incident analysis pipeline:
 **None declared.** All product APIs are internal Atlassian endpoints via `api.asUser()`.
 
 ### UI Kit 2 Components
-`Tabs`, `TabList`, `Tab`, `TabPanel`, `Stack`, `Box`, `Inline`, `Lozenge`, `SectionMessage`, `Badge`, `DynamicTable`, `CodeBlock`, `Text`, `Strong`, `TextField`, `TextArea`, `Button`, `Link`
+`Box`, `Button`, `CodeBlock`, `DynamicTable`, `Inline`, `Label`, `Link`, `Lozenge`, `SectionMessage`, `Stack`, `Strong`, `Tab`, `TabList`, `TabPanel`, `Tabs`, `Text`, `TextArea`, `Textfield` — no raw HTML elements in `src/frontend/index.jsx`.
 
 ## Bonus Category Selections with Proof
 
@@ -66,37 +81,42 @@ Sentinel provides a complete incident analysis pipeline:
 ```yaml
 rovo:agent:
   - key: sentinel-agent
-    name: "Sentinel"
+    name: Sentinel
     description: "Answers only from ledger and audit data; cites fact IDs; says 'insufficient evidence' when unsure."
     prompt: |
       You are Sentinel, an incident-analysis assistant...
-      - Only answer using data returned by your tools. Never hallucinate.
+      - Only answer using data returned by your actions. Never hallucinate.
       - Cite every fact ID you reference (e.g., "fact_deploy_root_001").
-      - If the tools return no data or low confidence (< 0.5), say "insufficient evidence".
+      - If the actions return no data or low confidence (< 0.5), say "insufficient evidence".
     actions:
-      - get_incident_context
-      - find_similar_incidents
+      - get-incident-context-action
+      - find-similar-incidents-action
 ```
 
-**Resolver Tools (src/index.js:770-840):**
-- `getIncidentContext` — returns ledger facts + stored run summary, `synthetic: false`
-- `findSimilarIncidents` — returns filtered benchmark scenarios, `synthetic: true`
+**Exported Action Handlers (`src/index.js`):**
+- `getIncidentContext(payload)` — returns ledger facts + stored run summary, `synthetic: false`
+- `findSimilarIncidents(payload)` — returns filtered benchmark scenarios, `synthetic: true`
+
+The same logic is also registered as resolvers for UI/bridge callers. The
+`action` manifest entries point at dedicated `function` modules
+(`index.getIncidentContext`, `index.findSimilarIncidents`) so Rovo/MCP action
+payloads bypass the `@forge/resolver` envelope.
 
 ### ✅ MCP Server
 **Manifest:** `rovo:mcp` module `sentinel-mcp`
 ```yaml
 rovo:mcp:
   - key: sentinel-mcp
-    name: "Sentinel MCP"
+    name: Sentinel MCP Tools
     tools:
-      - get_incident_context
-      - find_similar_incidents
+      - get-incident-context-action
+      - find-similar-incidents-action
 ```
 
-Exposes the same two actions as MCP tools for external clients (Cursor, Claude Desktop, etc.). Tools return summaries, not raw KVS payloads.
+Exposes the same two actions as MCP tools for custom agents in Rovo Studio and external clients. Tools return summaries, not raw KVS payloads.
 
 ### ✅ Teamwork Graph
-**Resolver:** `testTwgRead` (src/index.js:100)
+**Resolver:** `testTwgRead` (`src/index.js`)
 ```javascript
 resolver.define('testTwgRead', async () => {
   const response = await api.asUser().requestTeamworkGraph({
@@ -115,14 +135,15 @@ resolver.define('testTwgRead', async () => {
 - `scoring.js` — Causal Inversion Guard, noisy-OR confidence, deterministic ranking
 - `benchmark.js` — Scenario validation, evaluation, metrics (mock fallback exclusion)
 - `postmortem.js` — 6-section Markdown from stored data only
-- `confluenceFormat.js` — Markdown → Storage Format converter (17 features)
+- `confluenceFormat.js` — Markdown → Storage Format converter
 - `ledger.js` / `runStore.js` / `auditLog.js` / `remediation.js` — validated shapes
 
 ### Test Coverage
-- **147 tests** (`node:test`, no network, no Forge runtime)
-- Pure logic: 74 scoring tests, 21 benchmark tests, 10 postmortem tests, 22 confluence format tests
+- **158 tests** (`node:test`, no network, no live Forge runtime)
+- Pure logic: scoring, benchmark, postmortem, confluence format, ledger, run store, audit log
 - Resolver empty states: 16 tests (all return SUCCESS/ERROR, never throw)
-- Import/MCP: 28 tests with mocked `api.asUser()`
+- Import/MCP: mocked `api.asUser()` + action-payload shapes
+- **Runtime integration:** `test/resolverRuntime.test.js` drives the real `src/index.js` through the real `@forge/resolver` callback envelope and mocked Forge fetch bridge, including exported Rovo/MCP action functions
 
 ### Resilience
 - Every resolver returns structured `SUCCESS` or `ERROR` — never throws unhandled
@@ -131,21 +152,31 @@ resolver.define('testTwgRead', async () => {
 - Benchmark mock fallback → `evaluated: false` → excluded from accuracy
 - KVS `FAIL_IF_EXISTS` for append-only audit log
 
+## Live Verification Status
+Verified on the development deployment (`one-atlas-zgkb.atlassian.net`, app v7.1.0, Runs on Atlassian eligible, Jira + Confluence installations up-to-date):
+- Load demo scenario → 6 facts (Seeded 6 / Imported 0 / Total 6)
+- Hypothesis Engine → 3 scored hypotheses via Forge LLM (`claude-sonnet-4-6`)
+- Proposal → rollback `checkout-service` with blast radius and instructions
+- Postmortem → generated from stored data
+- Benchmark → 5/5 scenarios, Top-1 100% (4/4), Top-3 100% (4/4), abstention 100% (1/1), 6 remediation citations blocked
+
 ## Demo Video Link
 [To be added after recording]
 
 ## Installation Instructions
 ```bash
 forge login
-forge deploy --non-interactive -e development
-forge install --upgrade  # major version due to write:page:confluence
+forge lint
+forge deploy --non-interactive -e development --approve MAJOR_VERSION_RULE
+forge install --upgrade --non-interactive --confirm-scopes -e development --site <site> --product Jira
+forge install --upgrade --non-interactive --confirm-scopes -e development --site <site> --product Confluence
 ```
 
 ## Repository
-https://github.com/[username]/sentinel-clean
+https://github.com/pavankumargp6/sentinel-clean
 
 ## License
-MIT
+MIT — see `LICENSE`.
 
 ---
 
@@ -153,11 +184,11 @@ MIT
 
 | Feature | Status | Verification Needed |
 |---------|--------|---------------------|
-| Rovo agent end-to-end | Code complete | Admin enablement + Rovo Studio agent creation |
-| MCP external client | Code complete | Admin enablement + third-party client |
-| Confluence publish live | Code + unit tests | Live API call on second site |
-| Jira/Confluence import live | Code + mock tests | Live permissions, pagination |
-| Benchmark live LLM accuracy | Synthetic only | Deploy + real LLM runs |
+| Rovo agent end-to-end | Code complete + lint clean | Admin enablement + Rovo Studio agent selection/chat |
+| MCP external client | Code complete + lint clean | Admin enablement + third-party client connection |
+| Confluence publish live | Code + runtime/unit tests | Live API call with a writable space on the installed site |
+| Jira/Confluence import live | Code + runtime/unit tests | Live permissions, real project key/page ID, pagination |
+| Benchmark live LLM accuracy | Synthetic only | Live runs against real LLM; mock fallbacks excluded |
 | Data isolation | By design (per-install KVS) | Two-site test |
 
-All UNVERIFIED items documented in `VERIFICATION.md` and `INSTALL_TEST.md §8`.
+All UNVERIFIED items are documented in `VERIFICATION.md` and `INSTALL_TEST.md §8`.

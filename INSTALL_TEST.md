@@ -8,7 +8,7 @@
 
 | Step | Command | Expected |
 |------|---------|----------|
-| 1.1  | `npm test` | 131 tests pass, 0 fail |
+| 1.1  | `npm test` | 158 tests pass, 0 fail |
 | 1.2  | `npm run lint` | Exit 0 |
 | 1.3  | `node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js` | No syntax errors |
 | 1.4  | `git diff --check` | No whitespace errors |
@@ -22,14 +22,14 @@
 | # | Action | Expected Resolver Response | UI State |
 |---|--------|---------------------------|----------|
 | 2.1 | Open app | — | Shows onboarding message: "Welcome to Sentinel… Click Load demo scenario" |
-| 2.2 | Click **Load demo scenario** | `loadDemoScenario` → `SUCCESS`, `count: 11` | Facts table populates (11 facts) |
-| 2.3 | Click **Run Hypothesis Engine** | `generateHypotheses` → `SUCCESS`, `count: 5` | Hypotheses table shows 5 scored hypotheses |
+| 2.2 | Click **Load demo scenario** | `loadDemoScenario` → `SUCCESS`, `count: 6` | Facts table populates (6 facts) |
+| 2.3 | Click **Run Hypothesis Engine** | `generateHypotheses` → `SUCCESS`, `count: 3` | Hypotheses table shows 3 scored hypotheses |
 | 2.4 | Click **Get Remediation Proposal** | `getProposal` → `SUCCESS`, `proposal: {...}` | Proposal card renders with action/target/confidence |
 | 2.5 | Click **Approve** | `recordDecision` → `SUCCESS`, `audit_id` | Audit log shows 1 entry |
 | 2.6 | Click **Generate Postmortem** | `getPostmortem` → `SUCCESS`, `available: true` | Markdown displays in Postmortem tab |
 | 2.7 | Click **Run Benchmark** | `runBenchmark` → `SUCCESS` (after 5 invocations) | Benchmark table shows 5 synthetic scenarios, metrics computed |
-| 2.8 | Click **Reset demo data** | `resetDemoData` → `SUCCESS`, `cleared: 11` | Ledger empty, onboarding reappears |
-| 2.9 | Click **Load demo scenario** again | `loadDemoScenario` → `SUCCESS`, `count: 11` | Repeatable, no duplicates |
+| 2.8 | Click **Reset demo data** | `resetDemoData` → `SUCCESS`, `cleared: 6` | Ledger empty, onboarding reappears |
+| 2.9 | Click **Load demo scenario** again | `loadDemoScenario` → `SUCCESS`, `count: 6` | Repeatable, no duplicates |
 
 **Pass criteria:** All steps succeed, no console errors, no partial writes.
 
@@ -99,26 +99,19 @@ Each resolver must return a structured `SUCCESS` or `ERROR` (never throw) when i
 
 ---
 
-## 7. New Tests to Add
+## 7. Resolver Empty-State Coverage (Implemented)
 
-Create `test/resolverEmptyStates.test.js` with:
+`test/resolverEmptyStates.test.js` covers resolver-level empty-state guards:
 
-```javascript
-// Tests for resolver-level empty state guards
-import { describe, it, beforeEach } from 'node:test';
-import assert from 'node:assert/strict';
+- `getLedger` with no index → `SUCCESS`, `facts: [], count: 0`
+- `generateHypotheses` with empty ledger → structured success/error
+- `getProposal` with no stored run → `SUCCESS`, `needs_run: true`
+- `getAuditLog` with no audit index → `SUCCESS`, `audits: [], count: 0`
+- `getPostmortem` with no stored run → `SUCCESS`, `available: false`
+- `runBenchmark` → synthetic only, never reads/writes KVS
+- `publishPostmortemToConfluence` without postmortem → structured `ERROR`
 
-// Mock KVS and test each resolver's empty-state behavior
-// - getLedger with no index
-// - generateHypotheses with empty ledger
-// - getProposal with no stored run
-// - getAuditLog with no audit index
-// - getPostmortem with no stored run
-// - runBenchmark (synthetic only, no KVS)
-// - publishPostmortemToConfluence with no postmortem
-```
-
-**Target:** 7 new tests covering all empty-state guards.
+`test/resolverRuntime.test.js` additionally drives the real `src/index.js` with mocked Forge runtime/fetch, including exported `getIncidentContext` and `findSimilarIncidents` action handlers.
 
 ---
 

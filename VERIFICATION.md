@@ -1,5 +1,24 @@
 # Sentinel Verification Log
 
+## Current Verification Status (Dec 19, 2026)
+
+- **Local tests:** `npm test` — **158 tests, 158 pass, 0 fail**.
+- **Lint:** `npm run lint` passes; `node --check src/index.js` passes.
+- **Forge lint:** `forge lint --approve MAJOR_VERSION_RULE` — **0 errors, 0 warnings, 0 approvals** with Forge CLI 16.2.0.
+- **Manifest:** `jira:globalPage`, `function` (`resolver`, `getIncidentContext`, `findSimilarIncidents`), `action` (`get-incident-context-action`, `find-similar-incidents-action`), `rovo:mcp`, `rovo:agent`, `llm`, and `app.rovo` metadata (`tag`, `description`, `keywords`).
+- **Scopes:** `read:jira-work`, `read:graph:issue:jira`, `storage:app`, `read:page:confluence`, `write:page:confluence`, `read:space:confluence`.
+- **Deployment:** Sentinel v7.1.0 deployed to the development environment; Jira and Confluence installations on `one-atlas-zgkb.atlassian.net` upgraded and up-to-date; `forge eligibility` confirms **Runs on Atlassian eligible**.
+- **Live flow verified (development install):**
+  - Load demo scenario → 6 facts (Seeded 6 / Imported 0 / Total 6)
+  - Hypothesis Engine → 3 hypotheses scored with Forge LLM (`claude-sonnet-4-6`)
+  - Remediation proposal → rollback `checkout-service` with blast radius, evidence, and instructions
+  - Postmortem → generated from stored data
+  - Benchmark → 5/5 scenarios passed, Top-1 100% (4/4), Top-3 100% (4/4), abstention 100% (1/1), 6 remediation citations blocked
+- **Runtime integration coverage:** `test/resolverRuntime.test.js` drives the real resolver through the `@forge/resolver` envelope and tests exported `getIncidentContext` / `findSimilarIncidents` action handlers directly.
+- **Still pending live manual verification:** Jira import, Confluence runbook import, Confluence publish (writable space), Proposal approve/reject audit write, and Rovo Agent / MCP chat after admin enablement.
+
+> Sections below are historical session notes; where older counts or module names differ from the current status above, the current status takes precedence.
+
 ## 1. Teamwork Graph Read as User
 - **Date:** Nov 6, 2026
 - **Test:** Execute a minimal GraphQL query via `api.asUser().requestTeamworkGraph()` from a UI Kit 2 Global Page.
@@ -423,11 +442,12 @@ forge login
 # Validation
 forge lint
 
-# Deploy (major version due to write:page:confluence)
-forge deploy --non-interactive -e development
+# Deploy (major version due to Confluence scopes)
+forge deploy --non-interactive -e development --approve MAJOR_VERSION_RULE
 
-# Install with scope upgrade
-forge install --upgrade
+# Install with scope upgrade (Jira and Confluence)
+forge install --upgrade --non-interactive --confirm-scopes -e development --site <site> --product Jira
+forge install --upgrade --non-interactive --confirm-scopes -e development --site <site> --product Confluence
 
 # Post-install verification
 forge eligibility
@@ -439,31 +459,17 @@ forge eligibility
 
 ```
 $ npm test
-# tests 147
+# tests 158
 # suites 16
-# pass 147
+# pass 158
 # fail 0
 # cancelled 0
 # skipped 0
 # todo 0
 ```
 
-### Test Breakdown
-| Suite | Tests | Status |
-|-------|-------|--------|
-| auditLog | 5 | PASS |
-| benchmark | 21 | PASS |
-| confluenceFormat | 22 | PASS |
-| import | 14 | PASS |
-| llmParser | 16 | PASS |
-| llmRun | 4 | PASS |
-| mcpTools | 14 | PASS |
-| postmortem | 10 | PASS |
-| remediation | 10 | PASS |
-| resolverEmptyStates | 16 | PASS |
-| runStore | 7 | PASS |
-| scoring | 8 | PASS |
-| **Total** | **147** | **PASS** |
+`test/resolverRuntime.test.js` adds runtime integration coverage on top of the
+historical per-module suites listed below.
 
 ---
 
@@ -474,8 +480,9 @@ $ npm test
 | `storage:app` | Session 2 | Minor |
 | `read:jira-work` | Session 1 | Minor |
 | `read:graph:issue:jira` | Session 1 | Minor |
-| `read:confluence-content.all` | Task B Import | Minor |
+| `read:page:confluence` | Import fix | **Major** (with `write:page:confluence`) |
 | `write:page:confluence` | Task B Publish | **Major** → requires `--upgrade` |
+| `read:space:confluence` | Space lookup fix | **Major** → requires `--upgrade` |
 
 **Egress:** None declared. All product APIs via `api.asUser()` (internal Atlassian endpoints).
 
@@ -485,13 +492,15 @@ $ npm test
 
 | Module | Key | Status |
 |--------|-----|--------|
-| `jira:globalPage` | `sentinel-clean-global-page` | Code complete |
-| `function` | `resolver` | 14 resolvers |
+| `jira:globalPage` | `sentinel-clean-global-page` | Code complete + live verified |
+| `function` | `resolver` | 16 resolvers |
+| `function` | `getIncidentContext`, `findSimilarIncidents` | Direct Rovo/MCP action handlers |
 | `llm` | `sentinel-llm` | Claude model |
-| `action` | `get_incident_context`, `find_similar_incidents` | Code complete |
-| `rovo:mcp` | `sentinel-mcp` | Code complete |
-| `rovo:agent` | `sentinel-agent` | Code complete |
+| `action` | `get-incident-context-action`, `find-similar-incidents-action` | Lint clean; handlers exported |
+| `rovo:mcp` | `sentinel-mcp` | Lint clean; tools exposed |
+| `rovo:agent` | `sentinel-agent` | Lint clean; prompt + actions configured |
+| `app.rovo` | `sentinel` | Discovery metadata (`tag`, `description`, `keywords`) |
 
 ---
 
-*Last updated: Dec 1, 2026 — All local checks passing. Ready for Forge deployment and manual verification.*
+*Last updated: Dec 19, 2026 — All local checks passing, Forge lint clean, app v7.1.0 live (Runs on Atlassian eligible) and live demo flow verified.*
