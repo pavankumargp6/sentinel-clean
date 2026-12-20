@@ -4,7 +4,7 @@
  * intentionally does not persist them or change hypothesis confidence.
  * https://developer.atlassian.com/platform/teamwork-graph/curated-queries/
  */
-export const DEPENDENCY_QUERY = `query SentinelIncidentDependencies($workItemAri: ID!) {
+export const DEPENDENCY_QUERY = `query sentinel_incidentDependencies($workItemAri: ID!) {
   upstream: jiraWorkItemHierarchy(id: $workItemAri, kinds: [PARENT, BLOCKED_BY], first: 25) {
     edges { node { ... on JiraWorkItem { id key summary status { name } } } }
     pageInfo { hasNextPage }
