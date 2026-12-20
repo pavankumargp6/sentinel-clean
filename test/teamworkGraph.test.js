@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeIssueKey, jiraIssueAri, readDependencyResponse } from '../src/teamworkGraph.js';
+import { DEPENDENCY_QUERY, normalizeIssueKey, jiraIssueAri, readDependencyResponse } from '../src/teamworkGraph.js';
+
+test('GraphQL operation follows the Teamwork Graph company_operation naming convention', () => {
+  const name = DEPENDENCY_QUERY.match(/^query\s+([A-Za-z0-9_]+)\s*\(/)?.[1];
+  assert.match(name, /^[A-Za-z][A-Za-z0-9]{2,}_[A-Za-z0-9_]{4,}$/);
+  assert.ok(name.length <= 100);
+});
 
 const empty = () => ({ edges: [], pageInfo: { hasNextPage: false } });
 

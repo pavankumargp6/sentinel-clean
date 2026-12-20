@@ -4,7 +4,7 @@ import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 
 import { buildDemoScenario, buildBenchmarkScenarios } from './fixtures.js';
-import { DEPENDENCY_QUERY, normalizeIssueKey, jiraIssueAri, readDependencyResponse } from './teamworkGraph.js';
+import { DEPENDENCY_QUERY, normalizeIssueKey, jiraIssueAri, readDependencyResponse, readJiraDependencies, buildDirectContextQuery, applyDirectContext } from './teamworkGraph.js';
 import {
   applyCausalInversionGuard,
   calculateConfidence,
@@ -285,18 +285,48 @@ resolver.define('getGraphDependencies', async (request) => {
     const key = normalizeIssueKey(resolverInputs(request).issueKey);
     const cloudId = resolverContext(request).cloudId;
     const user = api.asUser();
-    const issueResponse = await user.requestJira(route`/rest/api/3/issue/${key}?fields=summary`);
+    const issueResponse = await user.requestJira(route`/rest/api/3/issue/${key}?fields=summary,issuelinks,parent,subtasks`);
     if (!issueResponse.ok) throw new Error(`Jira issue lookup failed (HTTP ${issueResponse.status}).`);
     const issue = await issueResponse.json();
     const workItemAri = jiraIssueAri(cloudId, issue.id);
     const response = await user.requestTeamworkGraph(DEPENDENCY_QUERY, { workItemAri });
     if (!response.ok) throw new Error(`Teamwork Graph request failed (HTTP ${response.status}).`);
-    const groups = readDependencyResponse(await response.json());
+    const body = await response.json();
+    let groups;
+    let source = 'teamwork_graph';
+    let graph_count = null;
+    let warning = null;
+    let summary = issue.fields?.summary || '';
+    // The preview API can reject its own filtered curated traversal. Preserve
+    // the investigation workflow without implying that REST links came from TWG.
+    if (body.errors?.some((error) => /In evaluation not implemented yet/i.test(error.message || ''))) {
+      groups = readJiraDependencies(issue, cloudId);
+      source = 'jira_rest';
+      graph_count = 0;
+      warning = 'Teamwork Graph traversal is unavailable; relationships come from Jira.';
+      try {
+        const { query, variables } = buildDirectContextQuery(workItemAri, groups);
+        const direct = await user.requestTeamworkGraph(query, variables);
+        if (!direct.ok) throw new Error('Direct Graph lookup unavailable.');
+        const enriched = applyDirectContext(await direct.json(), variables, groups, workItemAri);
+        groups = enriched.groups;
+        graph_count = enriched.graph_count;
+        if (graph_count > 0) {
+          source = 'jira_rest+teamwork_graph';
+          summary = enriched.incident_context?.summary || summary;
+        }
+      } catch {
+        // Jira is still a legitimate permission-filtered source. Never claim
+        // Graph fetched data on error, and never retry or persist this context.
+      }
+    } else {
+      groups = readDependencyResponse(body);
+    }
     return {
       status: 'SUCCESS',
-      issue: { key: issue.key || key, summary: issue.fields?.summary || '', ari: workItemAri },
+      issue: { key: issue.key || key, summary, ari: workItemAri },
       groups,
-      source: 'teamwork_graph',
+      source, graph_count, warning,
       count: groups.reduce((count, group) => count + group.items.length, 0),
       has_more: groups.some((group) => group.has_more),
     };

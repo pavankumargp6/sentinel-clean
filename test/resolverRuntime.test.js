@@ -110,13 +110,24 @@ async function handleProductFetch(requestInfo, path, init = {}) {
   const remote = requestInfo.remote;
   const method = (init.method || 'GET').toUpperCase();
 
-  if (remote === 'jira' && path === '/rest/api/3/issue/OPS-42?fields=summary') {
-    return jsonResponse({ id: '10420', key: 'OPS-42', fields: { summary: 'Checkout incident' } });
+  if (remote === 'jira' && path === '/rest/api/3/issue/OPS-42?fields=summary,issuelinks,parent,subtasks') {
+    return jsonResponse({ id: '10420', key: 'OPS-42', fields: { summary: 'Checkout incident', issuelinks: [
+      { type: { inward: 'is blocked by', outward: 'blocks' }, inwardIssue: { id: '10419', key: 'OPS-41', fields: { summary: 'Database change', status: { name: 'Open' } } } },
+    ] } });
   }
   if (remote === 'stargate' && path === '/graphql/twg') {
     const body = readKvsBody(init);
     if (graphMode === 'http-error') return jsonResponse({}, 403);
     if (graphMode === 'graphql-error') return jsonResponse({ errors: [{ message: 'Scope missing' }] });
+    if (graphMode.startsWith('fallback')) {
+      if (body.query.includes('jiraWorkItemHierarchy')) return jsonResponse({ errors: [{ message: 'An operation is not implemented: In evaluation not implemented yet' }] });
+      if (graphMode === 'fallback-error') return jsonResponse({ errors: [{ message: 'Unavailable' }] });
+      assert.match(body.query, /query sentinel_directWorkContext/);
+      return jsonResponse({ data: {
+        item0: { id: body.variables.id0, key: 'OPS-42', summary: 'Graph incident', status: { name: 'Open' } },
+        item1: { id: body.variables.id1, key: 'OPS-41', summary: 'Graph database change', status: { name: 'In Progress' } },
+      } });
+    }
     if (body.query === 'query { __typename }') return jsonResponse({ data: { __typename: 'Query' } });
     const connection = (edges, hasNextPage = false) => ({ edges, pageInfo: { hasNextPage } });
     const node = (id, key, summary) => ({ node: { id, key, summary, status: { name: 'Open' } } });
@@ -281,6 +292,28 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
       const error = await invoke('getGraphDependencies', { issueKey: 'OPS-42' }, { context });
       assert.equal(error.status, 'ERROR');
       assert.match(error.message, /Scope missing/);
+    } finally { graphMode = 'success'; }
+  });
+
+  await t.test('unsupported preview traversal falls back to Jira links with direct Graph metadata', async () => {
+    const context = { cloudId: '11111111-2222-3333-4444-555555555555' };
+    const snapshot = [...kvStore.entries()];
+    try {
+      graphMode = 'fallback-success';
+      const result = await invoke('getGraphDependencies', { issueKey: 'OPS-42' }, { context });
+      assert.equal(result.status, 'SUCCESS', result.message);
+      assert.equal(result.source, 'jira_rest+teamwork_graph');
+      assert.equal(result.graph_count, 2);
+      assert.equal(result.groups[0].items[0].key, 'OPS-41');
+      assert.equal(result.groups[0].items[0].context_source, 'teamwork_graph');
+      assert.equal(result.groups[0].items[0].summary, 'Graph database change');
+      graphMode = 'fallback-error';
+      const fallback = await invoke('getGraphDependencies', { issueKey: 'OPS-42' }, { context });
+      assert.equal(fallback.status, 'SUCCESS', fallback.message);
+      assert.equal(fallback.source, 'jira_rest');
+      assert.equal(fallback.graph_count, 0);
+      assert.equal(fallback.groups[0].items[0].context_source, 'jira_rest');
+      assert.deepEqual([...kvStore.entries()], snapshot);
     } finally { graphMode = 'success'; }
   });
 
