@@ -30,6 +30,7 @@ import {
 const TABLE_HEAD = {
   cells: [
     { key: 'type', content: 'Type', isSortable: true },
+    { key: 'source', content: 'Provenance' },
     { key: 'summary', content: 'Summary', isSortable: true, shouldTruncate: true },
     { key: 'weight', content: 'Weight', isSortable: true },
     { key: 'cluster', content: 'Cluster', isSortable: true },
@@ -154,6 +155,7 @@ function toRows(facts) {
     key: fact.fact_id,
     cells: [
       { key: `${fact.fact_id}:type`, content: fact.fact_type },
+      { key: `${fact.fact_id}:source`, content: <FactSourceBadge sourceSystem={fact.source_system} synthetic={fact.synthetic} /> },
       { key: `${fact.fact_id}:summary`, content: fact.summary },
       { key: `${fact.fact_id}:weight`, content: Number(fact.weight).toFixed(2) },
       { key: `${fact.fact_id}:cluster`, content: fact.cluster },
@@ -436,14 +438,15 @@ function SourceBadge({ source }) {
   return <Lozenge appearance="default">Legacy run</Lozenge>;
 }
 
-function FactSourceBadge({ sourceSystem }) {
+function FactSourceBadge({ sourceSystem, synthetic }) {
+  if (synthetic) return <Lozenge appearance="warning">Synthetic demo</Lozenge>;
   if (sourceSystem === 'jira') {
     return <Lozenge appearance="default">Jira</Lozenge>;
   }
   if (sourceSystem === 'confluence') {
     return <Lozenge appearance="default">Confluence</Lozenge>;
   }
-  return <Lozenge appearance="default">Demo</Lozenge>;
+  return <Lozenge appearance="default">{sourceSystem || 'Unknown'}</Lozenge>;
 }
 
 function ConfidenceLozenge({ confidence }) {
@@ -490,6 +493,9 @@ const App = () => {
   const [importResult, setImportResult] = useState(null);
   const [isImportLoading, setIsImportLoading] = useState(false);
   const [sourceCounts, setSourceCounts] = useState({ seeded: 0, imported: 0, total: 0 });
+  const [graphIssueKey, setGraphIssueKey] = useState('');
+  const [graphResult, setGraphResult] = useState(null);
+  const [isGraphLoading, setIsGraphLoading] = useState(false);
 
   // Publish to Confluence
   const [confluenceSpaceKey, setConfluenceSpaceKey] = useState('');
@@ -656,7 +662,7 @@ const App = () => {
       setMessage({
         appearance: 'success',
         title: 'Demo data reset',
-        text: `Cleared ${resetResult.cleared} facts and the ledger index. The ledger now contains ${nextFacts.length}.`,
+        text: `Cleared ${resetResult.cleared} demo facts; retained ${resetResult.retained} imported facts.`,
       });
     } catch (error) {
       setMessage({
@@ -666,6 +672,23 @@ const App = () => {
       });
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleGraphDependencies = async () => {
+    setIsGraphLoading(true);
+    setGraphResult(null);
+    setMessage(null);
+    try {
+      const result = await invoke('getGraphDependencies', { issueKey: graphIssueKey });
+      if (!result || result.status !== 'SUCCESS') {
+        throw new Error(result?.message || 'Could not query Teamwork Graph.');
+      }
+      setGraphResult(result);
+    } catch (error) {
+      setMessage({ appearance: 'error', title: 'Teamwork Graph lookup failed', text: messageFor(error) });
+    } finally {
+      setIsGraphLoading(false);
     }
   };
 
@@ -691,6 +714,7 @@ const App = () => {
         throw new Error((result && result.message) || 'importJiraIssues did not complete.');
       }
       setImportResult({ type: 'jira', ...result });
+      if (result.imported > 0) { setHypotheses([]); setEngineRun(null); setProposalRun(null); setPostmortem(null); setDecision(null); }
       await loadSourceCounts();
       const nextFacts = await readLedger();
       setFacts(nextFacts);
@@ -730,6 +754,7 @@ const App = () => {
         throw new Error((result && result.message) || 'importConfluenceRunbook did not complete.');
       }
       setImportResult({ type: 'confluence', ...result });
+      if (result.imported > 0) { setHypotheses([]); setEngineRun(null); setProposalRun(null); setPostmortem(null); setDecision(null); }
       await loadSourceCounts();
       const nextFacts = await readLedger();
       setFacts(nextFacts);
@@ -1051,6 +1076,7 @@ const App = () => {
     isPostmortemLoading ||
     isBenchmarkLoading ||
     isImportLoading ||
+    isGraphLoading ||
     isPublishLoading;
 
   return (
@@ -1124,8 +1150,8 @@ const App = () => {
                 <Strong>Quick Actions</Strong>
                 <Text>
                   Demo-only evidence for a checkout incident. Loading the scenario writes
-                  deterministic fact IDs, so loading it again overwrites the same keys
-                  instead of creating duplicates.
+                  deterministic fact IDs, so loading it again overwrites the same demo keys.
+                  Imported evidence is preserved on load and reset. Use non-confidential test data only: this ledger is shared within the app installation.
                 </Text>
                 <Inline space="space.200">
                   <Button
@@ -1223,6 +1249,42 @@ const App = () => {
               </Box>
 
               <Box>
+                <Stack space="space.200">
+                  <Inline alignBlock="center" space="space.200">
+                    <Strong>Teamwork Graph — incident dependencies</Strong>
+                    <Lozenge appearance="information">Live context</Lozenge>
+                  </Inline>
+                  <Text>Find work that may block an incident, downstream work that could be affected, and linked issues. Relationships guide investigation but do not prove root cause or change confidence scores.</Text>
+                  <Label labelFor="graph-issue-key">Incident Jira issue key</Label>
+                  <Textfield id="graph-issue-key" name="graph-issue-key" placeholder="e.g., OPS-42"
+                    value={graphIssueKey} onChange={(e) => { setGraphIssueKey(e.target?.value || ''); setGraphResult(null); }}
+                    isDisabled={isBusy} />
+                  <Button appearance="primary" onClick={handleGraphDependencies} isDisabled={isBusy || !graphIssueKey.trim()}>
+                    {isGraphLoading ? 'Querying Teamwork Graph…' : 'Find connected work'}
+                  </Button>
+                  {graphResult && (
+                    <Stack space="space.200">
+                      <Text><Strong>{graphResult.issue.key}</Strong> — {graphResult.issue.summary}</Text>
+                      <Text>{`Returned ${graphResult.count} relationship entries across three groups, visible to your account.`}</Text>
+                      {graphResult.count === 0 && <SectionMessage appearance="information" title="No visible relationships"><Text>Link work items in Jira, or wait for Graph indexing, then try again. An empty result is not proof that there are no dependencies.</Text></SectionMessage>}
+                      {graphResult.groups.map((group) => (
+                        <Box key={group.key}>
+                          <Strong>{`${group.label} (${group.items.length})`}</Strong>
+                          {group.items.length > 0 ? (
+                            <DynamicTable
+                              head={{ cells: [{ key: 'issue', content: 'Issue' }, { key: 'summary', content: 'Summary' }, { key: 'status', content: 'Status' }] }}
+                              rows={group.items.map((item) => ({ key: item.id, cells: [{ key: `${item.id}:key`, content: item.key }, { key: `${item.id}:summary`, content: item.summary }, { key: `${item.id}:status`, content: item.status }] }))}
+                            />
+                          ) : <Text>No visible items.</Text>}
+                          {group.has_more && <Text>Showing up to 25 results; more may exist.</Text>}
+                        </Box>
+                      ))}
+                    </Stack>
+                  )}
+                </Stack>
+              </Box>
+
+              <Box>
                 <Strong>How Sentinel Scores</Strong>
                 <Text>
                   Sentinel uses deterministic, transparent rules end to end. No model is involved
@@ -1254,6 +1316,7 @@ const App = () => {
                   </Text>
                 </Inline>
               </Box>
+              {sourceCounts.seeded > 0 && <SectionMessage appearance="warning" title="Synthetic evidence present"><Text>Demo facts are labelled synthetic. Any result that uses these facts is a simulated incident analysis, not a verified production diagnosis.</Text></SectionMessage>}
               <DynamicTable
                 caption="Sentinel facts"
                 head={TABLE_HEAD}

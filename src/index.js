@@ -1,9 +1,10 @@
 import ResolverModule from '@forge/resolver';
 const Resolver = ResolverModule.default ?? ResolverModule;
 import api, { route } from '@forge/api';
-import { kvs, WhereConditions } from '@forge/kvs';
+import { kvs } from '@forge/kvs';
 
 import { buildDemoScenario, buildBenchmarkScenarios } from './fixtures.js';
+import { DEPENDENCY_QUERY, normalizeIssueKey, jiraIssueAri, readDependencyResponse } from './teamworkGraph.js';
 import {
   applyCausalInversionGuard,
   calculateConfidence,
@@ -37,12 +38,10 @@ import {
   createAuditRecord,
 } from './auditLog.js';
 import {
-  FACT_KEY_PREFIX,
   INDEX_KEY,
   MAX_STORED_VALUE_BYTES,
   assertKeyFitsStorage,
   createFact,
-  factIdFromKey,
   factKey,
   validateFact,
 } from './ledger.js';
@@ -52,7 +51,6 @@ export const resolver = new Resolver();
 // The index is versioned so a future shape change cannot be silently
 // misinterpreted by an older deployment.
 const INDEX_VERSION = 1;
-const QUERY_PAGE_SIZE = 100;
 
 // Demo facts are seeded by loadDemoScenario even when their source_system is
 // "jira" (the demo incident includes a Jira change ticket). Keep their IDs so
@@ -60,6 +58,11 @@ const QUERY_PAGE_SIZE = 100;
 const DEMO_FACT_IDS = new Set(
   buildDemoScenario().map((fact) => fact.fact_id),
 );
+
+async function invalidateScoredRun() {
+  await kvs.delete(LAST_RUN_KEY);
+  await kvs.delete(LAST_PROPOSAL_KEY);
+}
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
@@ -137,7 +140,7 @@ async function readFactIds() {
   }
   if (typeof stored !== 'object' || !Array.isArray(stored.fact_ids)) {
     throw new Error(
-      `Ledger index "${INDEX_KEY}" is malformed; run resetDemoData and load the demo again.`,
+      `Ledger index "${INDEX_KEY}" is malformed; stop and repair the index before modifying evidence.`,
     );
   }
   if (stored.version !== INDEX_VERSION) {
@@ -151,19 +154,6 @@ async function readFactIds() {
     }
     return id;
   });
-}
-
-/**
- * Cleanup-tolerant index read. Load and reset must still be able to repair a
- * half-written index, so they log and continue instead of failing closed.
- */
-async function readFactIdsForCleanup(operation) {
-  try {
-    return await readFactIds();
-  } catch (error) {
-    console.warn(`${operation}: ignoring unreadable ledger index:`, errorMessage(error));
-    return [];
-  }
 }
 
 /**
@@ -189,36 +179,6 @@ async function writeIndex(factIds) {
 
   await kvs.set(INDEX_KEY, index, { keyPolicy: 'OVERRIDE' });
   return index;
-}
-
-/**
- * Lists every stored Sentinel fact key using the documented prefix query.
- *
- * KVS queries are eventually consistent, so this is a best-effort orphan sweep,
- * not the primary read path. getLedger always follows the index.
- */
-async function listStoredFactIds() {
-  const ids = new Set();
-  let cursor;
-
-  do {
-    let query = kvs
-      .query()
-      .where('key', WhereConditions.beginsWith(FACT_KEY_PREFIX))
-      .limit(QUERY_PAGE_SIZE);
-
-    if (cursor) {
-      query = query.cursor(cursor);
-    }
-
-    const page = await query.getMany();
-    for (const result of page.results || []) {
-      ids.add(factIdFromKey(result.key));
-    }
-    cursor = page.nextCursor;
-  } while (cursor);
-
-  return Array.from(ids);
 }
 
 /**
@@ -300,17 +260,48 @@ async function readAuditRecords() {
 }
 
 // ---------------------------------------------------------------------------
-// Existing verified handler: do not change its behavior.
+// Teamwork Graph: connectivity probe and real investigation context.
 // ---------------------------------------------------------------------------
 
 resolver.define('testTwgRead', async () => {
   try {
-    const response = await api.asUser().requestTeamworkGraph({
-      query: `query { __typename }`
-    });
-    return { status: 'SUCCESS', data: response };
+    const response = await api.asUser().requestTeamworkGraph('query { __typename }');
+    if (!response.ok) throw new Error(`Teamwork Graph HTTP ${response.status}`);
+    const body = await response.json();
+    if (body.errors?.length || !body.data?.__typename) {
+      throw new Error('Teamwork Graph did not return the expected query type.');
+    }
+    return { status: 'SUCCESS', data: body.data };
   } catch (error) {
-    return { status: 'ERROR', message: error.message };
+    return { status: 'ERROR', message: errorMessage(error) };
+  }
+});
+
+// Use the trusted resolver context for the cloud ID and let Jira resolve the
+// issue key to its numeric ID. Both product calls enforce the current user's
+// permissions. Do not cache the returned issue data in installation-wide KVS.
+resolver.define('getGraphDependencies', async (request) => {
+  try {
+    const key = normalizeIssueKey(resolverInputs(request).issueKey);
+    const cloudId = resolverContext(request).cloudId;
+    const user = api.asUser();
+    const issueResponse = await user.requestJira(route`/rest/api/3/issue/${key}?fields=summary`);
+    if (!issueResponse.ok) throw new Error(`Jira issue lookup failed (HTTP ${issueResponse.status}).`);
+    const issue = await issueResponse.json();
+    const workItemAri = jiraIssueAri(cloudId, issue.id);
+    const response = await user.requestTeamworkGraph(DEPENDENCY_QUERY, { workItemAri });
+    if (!response.ok) throw new Error(`Teamwork Graph request failed (HTTP ${response.status}).`);
+    const groups = readDependencyResponse(await response.json());
+    return {
+      status: 'SUCCESS',
+      issue: { key: issue.key || key, summary: issue.fields?.summary || '', ari: workItemAri },
+      groups,
+      source: 'teamwork_graph',
+      count: groups.reduce((count, group) => count + group.items.length, 0),
+      has_more: groups.some((group) => group.has_more),
+    };
+  } catch (error) {
+    return { status: 'ERROR', message: errorMessage(error) };
   }
 });
 
@@ -339,55 +330,20 @@ resolver.define('loadDemoScenario', async () => {
       throw new Error('Demo scenario contains duplicate fact_id values.');
     }
 
-    const previousIds = await readFactIdsForCleanup('loadDemoScenario');
-    const staleIds = previousIds.filter((id) => !newIds.has(id));
-
-    // One deterministic key per fact. Re-running the load overwrites the same
-    // keys, so it cannot create duplicates.
+    const previousIds = await readFactIds();
+    // Seed only demo facts, preserving imported evidence and its index. Never
+    // sweep unknown keys: they might be legitimate imports left by a failure.
     for (const fact of facts) {
       await kvs.set(factKey(fact.fact_id), fact, { keyPolicy: 'OVERRIDE' });
     }
-
-    // Remove facts that belonged to an older version of the demo scenario.
-    for (const id of staleIds) {
-      await kvs.delete(factKey(id));
-    }
-
-    // Rebuild the index last. If any write above failed, the previous index is
-    // still intact and the next load retries from a known set of keys.
-    const index = await writeIndex(facts.map((fact) => fact.fact_id));
-
-    // A new ledger invalidates the last scored run. getProposal must not use
-    // hypotheses scored against facts that no longer exist.
-    await kvs.delete(LAST_RUN_KEY);
-
-    // The latest proposal belonged to the old run. Clearing the pointer keeps
-    // getPostmortem from mixing a new ledger with an old decision.
-    await kvs.delete(LAST_PROPOSAL_KEY);
-
-    // Best-effort sweep for keys left behind by an earlier half-failed run.
-    // Never delete a key that belongs to the current scenario.
-    let sweptOrphans = 0;
-    try {
-      const storedIds = await listStoredFactIds();
-      for (const id of storedIds) {
-        if (!newIds.has(id)) {
-          await kvs.delete(factKey(id));
-          sweptOrphans += 1;
-        }
-      }
-    } catch (sweepError) {
-      console.warn(
-        'loadDemoScenario: orphan sweep skipped:',
-        errorMessage(sweepError),
-      );
-    }
+    const index = await writeIndex([...previousIds, ...newIds]);
+    await invalidateScoredRun();
 
     return {
       status: 'SUCCESS',
       count: facts.length,
       fact_ids: index.fact_ids,
-      swept_orphans: sweptOrphans,
+      swept_orphans: 0,
     };
   } catch (error) {
     console.error('loadDemoScenario failed:', error);
@@ -402,7 +358,7 @@ resolver.define('getLedger', async () => {
 
     return {
       status: 'SUCCESS',
-      facts,
+      facts: facts.map((fact) => ({ ...fact, synthetic: DEMO_FACT_IDS.has(fact.fact_id) })),
       count: facts.length,
       missing_count: missing.length,
     };
@@ -420,6 +376,10 @@ resolver.define('generateHypotheses', async () => {
   try {
     const { facts, missing } = await readLedgerFacts();
     warnAboutMissing('generateHypotheses', missing);
+    if (facts.length === 0) {
+      await invalidateScoredRun();
+      return { status: 'ERROR', message: 'Load evidence before running the hypothesis engine.' };
+    }
 
     // The generator only sees facts that survive the Causal Inversion Guard, so
     // a recorded remediation action can never be proposed as the cause.
@@ -431,6 +391,11 @@ resolver.define('generateHypotheses', async () => {
       filteredFacts,
       blockedFactIds,
     );
+
+    if (generated.hypotheses.length === 0) {
+      await invalidateScoredRun();
+      return { status: 'ERROR', message: 'Insufficient causal evidence. Import or load relevant evidence before scoring hypotheses.' };
+    }
 
     // Score against the full ledger. Filtering is a generation boundary; the
     // scorer independently blocks remediation citations, rejects citations to
@@ -488,7 +453,7 @@ resolver.define('generateHypotheses', async () => {
     };
   } catch (error) {
     console.error('generateHypotheses failed:', error);
-    throw error;
+    return { status: 'ERROR', message: errorMessage(error) };
   }
 });
 
@@ -592,6 +557,10 @@ resolver.define('recordDecision', async (request = {}) => {
       return { status: 'ERROR', message: 'decision must be "approve" or "reject".' };
     }
 
+    const pointer = await kvs.get(LAST_PROPOSAL_KEY);
+    if (!isProposalPointer(pointer) || pointer.proposal_id !== proposalId) {
+      return { status: 'ERROR', message: 'This proposal is no longer current. Rerun the hypothesis engine and request a new proposal.' };
+    }
     const stored = await kvs.get(proposalKey(proposalId));
     if (!stored || typeof stored !== 'object' || !stored.proposal) {
       return {
@@ -803,53 +772,21 @@ resolver.define('runBenchmark', async (request = {}) => {
 
 resolver.define('resetDemoData', async () => {
   try {
-    const indexedIds = await readFactIdsForCleanup('resetDemoData');
-
-    // Include any orphan keys the prefix query can still see. This makes reset
-    // a true clear even after an earlier half-failed load.
-    let storedIds = [];
-    try {
-      storedIds = await listStoredFactIds();
-    } catch (sweepError) {
-      console.warn(
-        'resetDemoData: prefix sweep skipped:',
-        errorMessage(sweepError),
-      );
-    }
-
-    const allIds = Array.from(new Set([...indexedIds, ...storedIds]));
+    const indexedIds = await readFactIds();
+    const retainedIds = indexedIds.filter((id) => !DEMO_FACT_IDS.has(id));
     let cleared = 0;
-
-    for (const id of allIds) {
-      let key;
-      try {
-        key = factKey(id);
-      } catch (keyError) {
-        // An invalid ID cannot be a well-formed Sentinel key; skip it rather
-        // than letting it block the rest of the reset.
-        console.warn(
-          `resetDemoData: skipping invalid fact id "${id}":`,
-          errorMessage(keyError),
-        );
-        continue;
+    // Only deterministic demo IDs may be removed by a button labelled demo
+    // reset. Preserve all imported evidence, including records from Jira.
+    for (const id of DEMO_FACT_IDS) {
+      if (await kvs.get(factKey(id))) {
+        await kvs.delete(factKey(id));
+        cleared += 1;
       }
-
-      // A real KVS failure propagates so we do not delete the index and leave
-      // an orphan behind. The user can retry the reset.
-      await kvs.delete(key);
-      cleared += 1;
     }
-
-    // Delete the index last. If a delete above failed, the index is still
-    // present so another reset can find the remaining keys.
-    await kvs.delete(INDEX_KEY);
-
-    // The scored run belonged to the cleared ledger; remove it so getProposal
-    // asks the user to run the engine again.
-    await kvs.delete(LAST_RUN_KEY);
-    await kvs.delete(LAST_PROPOSAL_KEY);
-
-    return { status: 'SUCCESS', cleared };
+    if (retainedIds.length > 0) await writeIndex(retainedIds);
+    else await kvs.delete(INDEX_KEY);
+    await invalidateScoredRun();
+    return { status: 'SUCCESS', cleared, retained: retainedIds.length };
   } catch (error) {
     console.error('resetDemoData failed:', error);
     return { status: 'ERROR', message: errorMessage(error) };
@@ -865,7 +802,6 @@ resolver.define('resetDemoData', async () => {
  * Does not expose raw KVS keys or internal storage details.
  *
  * @param {object} params
- * @param {string} params.incidentId - The incident identifier (used as context; currently returns the full ledger)
  * @returns {Promise<object>} Ledger facts and stored run summary
  */
 async function getLedgerFacts() {
@@ -890,6 +826,7 @@ async function getLedgerFacts() {
   // Return only the fields needed by the agent; omit internal storage keys
   const summaries = facts.map((fact) => ({
     fact_id: fact.fact_id,
+    synthetic: DEMO_FACT_IDS.has(fact.fact_id),
     fact_type: fact.fact_type,
     source_system: fact.source_system,
     source_ref: fact.source_ref,
@@ -949,13 +886,13 @@ async function getStoredRunSummary() {
  *
  * @param {object} payload - Forge action payload
  * @param {object} payload.inputs - Input parameters
- * @param {string} payload.inputs.incidentId - Incident identifier (currently unused; returns full ledger)
+ * @param {string} payload.inputs.incidentId - Incident identifier (must be active; returns the current workspace ledger)
  * @returns {Promise<object>} Context object
  */
 export async function getIncidentContext(payload = {}) {
   try {
     const { incidentId } = resolverInputs(payload);
-    // incidentId is accepted for future filtering; currently returns full ledger
+    // This build stores one active workspace ledger, not multiple incidents.
     if (typeof incidentId !== 'string' || incidentId.trim().length === 0) {
       return {
         status: 'ERROR',
@@ -963,6 +900,9 @@ export async function getIncidentContext(payload = {}) {
       };
     }
 
+    if (incidentId.trim().toLowerCase() !== 'active') {
+      return { status: 'ERROR', message: 'Only the active workspace ledger is available. Use incidentId=active; individual incident IDs are not supported.' };
+    }
     const [ledger, storedRun] = await Promise.all([
       getLedgerFacts(),
       getStoredRunSummary(),
@@ -976,7 +916,9 @@ export async function getIncidentContext(payload = {}) {
       stored_run: storedRun,
       // Metadata for the agent to cite
       source: 'ledger+runStore',
-      synthetic: false,
+      synthetic: ledger.facts.some((fact) => fact.synthetic),
+      contains_imported: ledger.facts.some((fact) => !fact.synthetic),
+      scope: 'active_workspace_ledger',
     };
   } catch (error) {
     console.error('getIncidentContext failed:', error);
@@ -1263,7 +1205,8 @@ resolver.define('importJiraIssues', async (request) => {
     const existingIds = (currentIndex?.fact_ids || []).filter((id) => typeof id === 'string');
     const newIds = facts.map((f) => f.fact_id);
     const allIds = [...new Set([...existingIds, ...newIds])];
-    await kvs.set(INDEX_KEY, { version: INDEX_VERSION, fact_ids: allIds }, { keyPolicy: 'OVERRIDE' });
+    await writeIndex(allIds);
+    if (newIds.length > 0) await invalidateScoredRun();
 
     return {
       status: 'SUCCESS',
@@ -1347,7 +1290,8 @@ resolver.define('importConfluenceRunbook', async (request) => {
     const existingIds = (currentIndex?.fact_ids || []).filter((id) => typeof id === 'string');
     const newIds = facts.map((f) => f.fact_id);
     const allIds = [...new Set([...existingIds, ...newIds])];
-    await kvs.set(INDEX_KEY, { version: INDEX_VERSION, fact_ids: allIds }, { keyPolicy: 'OVERRIDE' });
+    await writeIndex(allIds);
+    if (newIds.length > 0) await invalidateScoredRun();
 
     return {
       status: 'SUCCESS',

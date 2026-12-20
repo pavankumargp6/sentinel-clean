@@ -1,127 +1,40 @@
-# Steps to "Start Sharing Your App" — Produce Install Link
+# Judge installation — production Forge distribution
 
-> **Prerequisites:** Forge CLI authenticated (`forge login`), target Atlassian site URL known.
+An installed Jira page URL is not a judge-installation link. Use Forge's production distribution workflow, not a development-environment install command as a sharing mechanism.
 
----
+Official reference: https://developer.atlassian.com/platform/forge/distribute-your-apps/
 
-## Method 1: CLI Install with Link Output (Recommended)
+## Verify and deploy
+
+Run in the Sentinel repository using your existing Forge CLI account. Never commit an API token or include it in Devpost or screenshots.
 
 ```bash
-cd ~/sentinel-clean
-
-# 1. Verify local checks pass
+npm ci
 npm test
 npm run lint
-node --check src/index.js src/benchmark.js src/fixtures.js src/deterministicHypotheses.js src/demoHypotheses.js src/postmortem.js src/confluenceFormat.js
-git diff --check
-
-# 2. Deploy to development environment
-forge deploy --non-interactive -e development
-
-# 3. Install with upgrade (major version due to new Confluence scopes)
-# This command outputs the installation URL. Repeat for --product confluence.
-forge install --upgrade --site https://your-site.atlassian.net --product jira --environment development --non-interactive --confirm-scopes
+forge lint
+forge deploy --non-interactive -e production
 ```
 
-**Expected Output:**
-```
-Installing sentinel-clean in development environment...
-✔ App installed successfully
-Installation URL: https://your-site.atlassian.net/plugins/servlet/ac/ari:cloud:ecosystem::app/58f3aa11-4304-478a-b553-fd400d59ace0/sentinel-clean-global-page
-```
+Review scope upgrades or other deployment prompts. Both seeded and imported evidence use the deterministic rule engine; this app makes no Forge LLM API calls.
 
-**Copy the Installation URL** — this is your shareable link.
+## Create the installation link
 
----
+1. Open the [Atlassian developer console](https://developer.atlassian.com/console/myapps/).
+2. Select the existing **sentinel-clean** app; verify its ID matches `manifest.yml`.
+3. Open **Distribution** → **Distribution controls** → **Edit**.
+4. Select **Sharing** (not Sharing within organization), complete required app details and save.
+5. Choose the Jira and Confluence products that the judge must have installed. The user must be an administrator of their target Atlassian site.
+6. Copy the generated **installation link** from the console. Do not guess a URL.
+7. Install through that link on a separate authorized test site; verify the app appears in Jira and the demo starts with an empty ledger. Keep the site free of confidential data.
+8. Provide that link, the required products, first-run instructions, and the public video URL in Devpost. Do not share login credentials publicly.
 
-## Method 2: Forge Console Share Button (Easiest for Non-CLI Users)
+If the app already has a Marketplace license or is submitted for listing, installation-link sharing may be unavailable. Do not pursue the Marketplace bonus at the expense of mandatory judge access.
 
-1. Go to https://forge.atlassian.com
-2. Select your app: **sentinel-clean** (App ID: `ari:cloud:ecosystem::app/58f3aa11-4304-478a-b553-fd400d59ace0`)
-3. Navigate to **Environments** → **Development**
-4. Click **"Share"** button
-5. Copy the generated link (format: `https://forge.atlassian.com/install/<APP_ID>/<ENV_ID>`)
+## Judge quick start
 
----
+After installing Sentinel on Jira and Confluence, open Sentinel from Jira's Apps menu. On the Incident tab, click **Load demo scenario**. Open Evidence, run the Hypothesis Engine, request a Proposal, approve or reject it, then generate a Postmortem. This is a labelled simulated incident and requires no external test data. Use **Reset demo data** to remove only seeded demo facts; imported evidence and audit history remain.
 
-## Method 3: Direct App URL (After Install)
+For connected context, enter a Jira issue key in **Teamwork Graph — incident dependencies**. Use a test issue with parent/blocking/linked work items. A successful empty result may reflect indexing or visibility constraints; a nonempty live result is needed for a convincing Graph bonus demo.
 
-Once installed on a site, the app is accessible at:
-
-```
-https://<YOUR_SITE>.atlassian.net/plugins/servlet/ac/<APP_KEY>/sentinel-clean-global-page
-```
-
-Where `<APP_KEY>` is the app key from `manifest.yml` → `app.id` (the ARI).
-
-For this app:
-```
-https://<YOUR_SITE>.atlassian.net/plugins/servlet/ac/ari:cloud:ecosystem::app/58f3aa11-4304-478a-b553-fd400d59ace0/sentinel-clean-global-page
-```
-
----
-
-## Verification After Sharing
-
-Send the link to a colleague. They should:
-
-1. Click the link → lands on Jira with Sentinel app open
-2. See **onboarding message**: "Welcome to Sentinel... Click Load demo scenario"
-3. Click **Load demo scenario** → 6 facts appear in Evidence tab
-4. Click **Run Hypothesis Engine** → hypotheses are scored
-5. Complete the demo flow
-
----
-
-## Scope Upgrade Note
-
-Because the manifest includes Confluence page/space scopes (`read:page:confluence`, `read:space:confluence`, `write:page:confluence`), **every install/upgrade requires user consent**:
-
-```
-This app wants to:
-• Read Confluence pages and spaces
-• Create Confluence pages
-• Read Jira work
-• Read Teamwork Graph
-• Access app storage
-```
-
-The `forge install --upgrade` command handles this. If sharing via Forge Console "Share" link, the recipient will see the consent screen.
-
----
-
-## Troubleshooting
-
-| Issue | Fix |
-|-------|-----|
-| "App not found" after install | Wait 30s for propagation; refresh Jira |
-| "Scope upgrade required" | Run `forge install --upgrade` again |
-| Link opens blank page | Check app ID matches `manifest.yml` → `app.id` |
-| "Not licensed for Rovo" | Rovo agent requires Rovo-enabled site; core app works without |
-
----
-
-## Sharing for Codegeist Judging
-
-For the submission, provide **one of**:
-
-1. **Forge Console Share Link** (preferred) — works for any Atlassian account
-2. **Direct Install URL** — requires judge to have site access
-3. **Video Demo Link** — if live install not possible
-
-**Include in Devpost:**
-- Share link (Method 2 output)
-- Test credentials (if using a shared test site)
-- Note: "Requires `write:page:confluence` scope upgrade on first install"
-
----
-
-## Quick Reference Card
-
-| Command | Purpose |
-|---------|---------|
-| `forge deploy --non-interactive -e development` | Deploy code changes |
-| `forge install --upgrade --site <URL> --product jira --environment development` | Install/upgrade with link output |
-| `forge install --upgrade` | Interactive install (prompts for site) |
-| Forge Console → Share | Generate link without CLI |
-| `https://<site>/plugins/servlet/ac/<APP_KEY>/sentinel-clean-global-page` | Direct app URL |
+Use a permitted Confluence test space to publish a postmortem. All demo material and any mixed demo/imported analysis must be identified as a simulation. Record actual outcomes in `RELEASE_CHECKLIST.md`.

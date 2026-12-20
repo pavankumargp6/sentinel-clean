@@ -26,6 +26,7 @@ let jiraIssues = [];
 let confluencePage = null;
 let confluenceSpace = null;
 let nextCreatedPage = null;
+let graphMode = 'success';
 
 function jsonResponse(body, status = 200) {
   return new Response(body === undefined ? null : JSON.stringify(body), {
@@ -109,6 +110,22 @@ async function handleProductFetch(requestInfo, path, init = {}) {
   const remote = requestInfo.remote;
   const method = (init.method || 'GET').toUpperCase();
 
+  if (remote === 'jira' && path === '/rest/api/3/issue/OPS-42?fields=summary') {
+    return jsonResponse({ id: '10420', key: 'OPS-42', fields: { summary: 'Checkout incident' } });
+  }
+  if (remote === 'stargate' && path === '/graphql/twg') {
+    const body = readKvsBody(init);
+    if (graphMode === 'http-error') return jsonResponse({}, 403);
+    if (graphMode === 'graphql-error') return jsonResponse({ errors: [{ message: 'Scope missing' }] });
+    if (body.query === 'query { __typename }') return jsonResponse({ data: { __typename: 'Query' } });
+    const connection = (edges, hasNextPage = false) => ({ edges, pageInfo: { hasNextPage } });
+    const node = (id, key, summary) => ({ node: { id, key, summary, status: { name: 'Open' } } });
+    return jsonResponse({ data: {
+      upstream: connection([node('upstream-ari', 'OPS-41', 'Database change')]),
+      downstream: connection([node('downstream-ari', 'OPS-43', 'Checkout dashboard')], true),
+      linked: connection([]),
+    } });
+  }
   if (remote === 'jira' && path === '/rest/api/3/search/jql') {
     if (method !== 'POST') {
       return jsonResponse({ error: 'method not allowed' }, 405);
@@ -223,6 +240,50 @@ function resetFixtures() {
 test('Sentinel resolver handlers work through the real Forge callback envelope', async (t) => {
   resetFixtures();
 
+  await t.test('Teamwork Graph probe parses the actual SDK response', async () => {
+    const result = await invoke('testTwgRead');
+    assert.deepEqual(result, { status: 'SUCCESS', data: { __typename: 'Query' } });
+    const call = fetchCalls.find((entry) => entry.remote === 'stargate');
+    assert.equal(call.provider, 'user');
+    assert.equal(JSON.parse(call.body).query, 'query { __typename }');
+  });
+
+  await t.test('Teamwork Graph retrieves real directional context without writing KVS', async () => {
+    const context = { cloudId: '11111111-2222-3333-4444-555555555555' };
+    const snapshot = [...kvStore.entries()];
+    const result = await invoke('getGraphDependencies', { issueKey: 'ops-42' }, { context });
+    assert.equal(result.status, 'SUCCESS', result.message);
+    assert.equal(result.source, 'teamwork_graph');
+    assert.equal(result.count, 2);
+    assert.equal(result.has_more, true);
+    assert.equal(result.groups[0].items[0].key, 'OPS-41');
+    assert.equal(result.groups[1].items[0].key, 'OPS-43');
+    assert.equal(result.groups[2].items.length, 0);
+    const call = fetchCalls.filter((entry) => entry.remote === 'stargate').at(-1);
+    assert.equal(call.provider, 'user');
+    const body = JSON.parse(call.body);
+    assert.match(body.query, /jiraWorkItemHierarchy/);
+    assert.equal(body.variables.workItemAri, 'ari:cloud:jira:11111111-2222-3333-4444-555555555555:issue/10420');
+    assert.deepEqual([...kvStore.entries()], snapshot);
+  });
+
+  await t.test('Teamwork Graph rejects invalid input, HTTP failures and GraphQL errors', async () => {
+    const context = { cloudId: '11111111-2222-3333-4444-555555555555' };
+    const before = fetchCalls.length;
+    assert.equal((await invoke('getGraphDependencies', { issueKey: 'not an issue' }, { context })).status, 'ERROR');
+    assert.equal(fetchCalls.length, before);
+    try {
+      graphMode = 'http-error';
+      const denied = await invoke('getGraphDependencies', { issueKey: 'OPS-42' }, { context });
+      assert.equal(denied.status, 'ERROR');
+      assert.match(denied.message, /403/);
+      graphMode = 'graphql-error';
+      const error = await invoke('getGraphDependencies', { issueKey: 'OPS-42' }, { context });
+      assert.equal(error.status, 'ERROR');
+      assert.match(error.message, /Scope missing/);
+    } finally { graphMode = 'success'; }
+  });
+
   await t.test('loadDemoScenario writes facts and getLedger reads them back', async () => {
     const load = await invoke('loadDemoScenario');
     assert.equal(load.status, 'SUCCESS');
@@ -249,173 +310,7 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
     );
   });
 
-  await t.test('importJiraIssues accepts UI and action-style payloads', async () => {
-    jiraIssues = [
-      {
-        key: 'OPS-77',
-        fields: {
-          summary: 'Checkout latency after v2.14.0 deploy',
-          created: '2026-12-17T10:00:00.000Z',
-          components: [{ name: 'checkout-service' }],
-          project: { key: 'OPS' },
-        },
-      },
-    ];
-
-    const first = await invoke('importJiraIssues', {
-      projectKey: 'ops',
-      maxResults: 10,
-    });
-    assert.equal(first.status, 'SUCCESS');
-    assert.equal(first.imported, 1);
-    assert.equal(first.facts[0].fact_id, 'fact_jira_OPS_77');
-    assert.equal(first.facts[0].source_system, 'jira');
-    assert.deepEqual(first.query, {
-      projectKey: 'OPS',
-      jql: 'project = OPS ORDER BY created DESC',
-      maxResults: 10,
-    });
-
-    // Action/Rovo invocations wrap user parameters under payload.inputs.
-    const second = await invoke('importJiraIssues', {
-      inputs: { projectKey: 'OPS', jql: 'project = OPS', maxResults: 10 },
-    });
-    assert.equal(second.status, 'SUCCESS');
-    assert.equal(second.imported, 0);
-    assert.equal(second.errors.length, 1);
-    assert.match(second.errors[0], /already exists/);
-
-    const ledger = await invoke('getLedger');
-    assert.equal(ledger.count, 7);
-    const counts = await invoke('getFactSourceCounts');
-    assert.deepEqual(
-      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
-      { seeded: 6, imported: 1, total: 7 },
-    );
-  });
-
-  await t.test('importConfluenceRunbook extracts runbook steps', async () => {
-    confluencePage = {
-      id: '12345',
-      title: 'Checkout Runbook',
-      space: { key: 'OPS' },
-      version: { when: '2026-12-17T11:00:00.000Z' },
-      body: {
-        storage: {
-          value:
-            '<ol><li>Restart the checkout-service deployment and verify p99 latency.</li>' +
-            '<li>Roll back checkout-service to the previous known-good version.</li></ol>',
-        },
-      },
-    };
-
-    const result = await invoke('importConfluenceRunbook', { pageId: '12345' });
-    assert.equal(result.status, 'SUCCESS');
-    assert.equal(result.imported, 2);
-    assert.deepEqual(
-      result.facts.map((fact) => fact.fact_id),
-      ['fact_confluence_12345_step_1', 'fact_confluence_12345_step_2'],
-    );
-    assert.equal(result.page.id, '12345');
-    assert.equal(result.page.spaceKey, 'OPS');
-
-    const ledger = await invoke('getLedger');
-    assert.equal(ledger.count, 9);
-    const counts = await invoke('getFactSourceCounts');
-    assert.deepEqual(
-      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
-      { seeded: 6, imported: 3, total: 9 },
-    );
-  });
-
-  await t.test('read-only action handlers accept both payload shapes', async () => {
-    const directContext = await invoke('getIncidentContext', {
-      incidentId: 'INC-42',
-    });
-    assert.equal(directContext.status, 'SUCCESS');
-    assert.equal(directContext.incident_id, 'INC-42');
-    assert.equal(directContext.ledger_count, 9);
-    assert.equal(directContext.stored_run, null);
-
-    const wrappedContext = await invoke('getIncidentContext', {
-      inputs: { incidentId: 'INC-42' },
-    });
-    assert.equal(wrappedContext.status, 'SUCCESS');
-    assert.equal(wrappedContext.ledger_count, 9);
-
-    const directSimilar = await invoke('findSimilarIncidents', {
-      cluster: 'bench-clear-change',
-    });
-    assert.equal(directSimilar.status, 'SUCCESS');
-    assert.ok(directSimilar.count >= 1);
-    assert.ok(
-      directSimilar.scenarios.every(
-        (scenario) =>
-          scenario.synthetic === true &&
-          scenario.label === BENCHMARK_LABEL,
-      ),
-    );
-
-    const wrappedSimilar = await invoke('findSimilarIncidents', {
-      inputs: { cluster: 'bench-clear-change' },
-    });
-    assert.equal(wrappedSimilar.status, 'SUCCESS');
-    assert.equal(wrappedSimilar.count, directSimilar.count);
-
-    const missingId = await invoke('getIncidentContext', {});
-    assert.equal(missingId.status, 'ERROR');
-    assert.match(missingId.message, /incidentId is required/);
-  });
-
-  await t.test('exported Rovo/MCP action functions bypass the resolver envelope', async () => {
-    const directContext = await getIncidentContextAction({
-      incidentId: 'INC-77',
-      context: { moduleKey: 'get-incident-context-action' },
-    });
-    assert.equal(directContext.status, 'SUCCESS');
-    assert.equal(directContext.incident_id, 'INC-77');
-    assert.equal(directContext.ledger_count, 9);
-    assert.equal(directContext.synthetic, false);
-
-    const wrappedContext = await getIncidentContextAction({
-      inputs: { incidentId: 'INC-78' },
-    });
-    assert.equal(wrappedContext.status, 'SUCCESS');
-    assert.equal(wrappedContext.incident_id, 'INC-78');
-
-    const directSimilar = await findSimilarIncidentsAction({
-      service: 'checkout-service',
-      context: { moduleKey: 'find-similar-incidents-action' },
-    });
-    assert.equal(directSimilar.status, 'SUCCESS');
-    assert.ok(directSimilar.count >= 1);
-    assert.equal(directSimilar.synthetic, true);
-    assert.ok(
-      directSimilar.scenarios.every(
-        (scenario) =>
-          scenario.synthetic === true &&
-          scenario.label === BENCHMARK_LABEL &&
-          scenario.services.includes('checkout-service'),
-      ),
-    );
-
-    const emptySimilar = await findSimilarIncidentsAction();
-    assert.equal(emptySimilar.status, 'SUCCESS');
-    assert.ok(emptySimilar.count >= directSimilar.count);
-
-    const missingContext = await getIncidentContextAction();
-    assert.equal(missingContext.status, 'ERROR');
-    assert.match(missingContext.message, /incidentId is required/);
-  });
-
   await t.test('generateHypotheses uses deterministic rules and makes no model calls', async () => {
-    // Start from the clean seeded demo so this also covers the fixed demo
-    // fixture path (imported facts from the previous tests are cleared).
-    const reset = await invoke('resetDemoData');
-    assert.equal(reset.status, 'SUCCESS');
-    const reload = await invoke('loadDemoScenario');
-    assert.equal(reload.status, 'SUCCESS');
-    assert.equal(reload.count, 6);
 
     const generated = await invoke('generateHypotheses');
     assert.equal(generated.status, 'SUCCESS');
@@ -583,6 +478,173 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
     assert.match(invalid.message, /spaceKey is required/);
   });
 
+  await t.test('importJiraIssues accepts UI and action-style payloads', async () => {
+    jiraIssues = [
+      {
+        key: 'OPS-77',
+        fields: {
+          summary: 'Checkout latency after v2.14.0 deploy',
+          created: '2026-12-17T10:00:00.000Z',
+          components: [{ name: 'checkout-service' }],
+          project: { key: 'OPS' },
+        },
+      },
+    ];
+
+    const first = await invoke('importJiraIssues', {
+      projectKey: 'ops',
+      maxResults: 10,
+    });
+    assert.equal(first.status, 'SUCCESS');
+    assert.equal(first.imported, 1);
+    assert.equal(first.facts[0].fact_id, 'fact_jira_OPS_77');
+    assert.equal(first.facts[0].source_system, 'jira');
+    assert.deepEqual(first.query, {
+      projectKey: 'OPS',
+      jql: 'project = OPS ORDER BY created DESC',
+      maxResults: 10,
+    });
+
+    // Action/Rovo invocations wrap user parameters under payload.inputs.
+    const second = await invoke('importJiraIssues', {
+      inputs: { projectKey: 'OPS', jql: 'project = OPS', maxResults: 10 },
+    });
+    assert.equal(second.status, 'SUCCESS');
+    assert.equal(second.imported, 0);
+    assert.equal(second.errors.length, 1);
+    assert.match(second.errors[0], /already exists/);
+
+    const ledger = await invoke('getLedger');
+    assert.equal(ledger.count, 7);
+    assert.equal((await invoke('getProposal')).needs_run, true);
+    assert.equal(ledger.facts.filter((f) => f.synthetic).length, 6);
+    const counts = await invoke('getFactSourceCounts');
+    assert.deepEqual(
+      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
+      { seeded: 6, imported: 1, total: 7 },
+    );
+  });
+
+  await t.test('importConfluenceRunbook extracts runbook steps', async () => {
+    confluencePage = {
+      id: '12345',
+      title: 'Checkout Runbook',
+      space: { key: 'OPS' },
+      version: { when: '2026-12-17T11:00:00.000Z' },
+      body: {
+        storage: {
+          value:
+            '<ol><li>Restart the checkout-service deployment and verify p99 latency.</li>' +
+            '<li>Roll back checkout-service to the previous known-good version.</li></ol>',
+        },
+      },
+    };
+
+    const result = await invoke('importConfluenceRunbook', { pageId: '12345' });
+    assert.equal(result.status, 'SUCCESS');
+    assert.equal(result.imported, 2);
+    assert.deepEqual(
+      result.facts.map((fact) => fact.fact_id),
+      ['fact_confluence_12345_step_1', 'fact_confluence_12345_step_2'],
+    );
+    assert.equal(result.page.id, '12345');
+    assert.equal(result.page.spaceKey, 'OPS');
+
+    const ledger = await invoke('getLedger');
+    assert.equal(ledger.count, 9);
+    const counts = await invoke('getFactSourceCounts');
+    assert.deepEqual(
+      { seeded: counts.seeded, imported: counts.imported, total: counts.total },
+      { seeded: 6, imported: 3, total: 9 },
+    );
+  });
+
+  await t.test('read-only action handlers accept both payload shapes', async () => {
+    const directContext = await invoke('getIncidentContext', {
+      incidentId: 'active',
+    });
+    assert.equal(directContext.status, 'SUCCESS');
+    assert.equal(directContext.incident_id, 'active');
+    assert.equal(directContext.ledger_count, 9);
+    assert.equal(directContext.stored_run, null);
+
+    const wrappedContext = await invoke('getIncidentContext', {
+      inputs: { incidentId: 'active' },
+    });
+    assert.equal(wrappedContext.status, 'SUCCESS');
+    assert.equal(wrappedContext.ledger_count, 9);
+
+    const directSimilar = await invoke('findSimilarIncidents', {
+      cluster: 'bench-clear-change',
+    });
+    assert.equal(directSimilar.status, 'SUCCESS');
+    assert.ok(directSimilar.count >= 1);
+    assert.ok(
+      directSimilar.scenarios.every(
+        (scenario) =>
+          scenario.synthetic === true &&
+          scenario.label === BENCHMARK_LABEL,
+      ),
+    );
+
+    const wrappedSimilar = await invoke('findSimilarIncidents', {
+      inputs: { cluster: 'bench-clear-change' },
+    });
+    assert.equal(wrappedSimilar.status, 'SUCCESS');
+    assert.equal(wrappedSimilar.count, directSimilar.count);
+
+    const wrongId = await invoke('getIncidentContext', { incidentId: 'INC-999' });
+    assert.equal(wrongId.status, 'ERROR');
+    assert.match(wrongId.message, /active workspace/);
+    const missingId = await invoke('getIncidentContext', {});
+    assert.equal(missingId.status, 'ERROR');
+    assert.match(missingId.message, /incidentId is required/);
+  });
+
+  await t.test('exported Rovo/MCP action functions bypass the resolver envelope', async () => {
+    const directContext = await getIncidentContextAction({
+      incidentId: 'active',
+      context: { moduleKey: 'get-incident-context-action' },
+    });
+    assert.equal(directContext.status, 'SUCCESS');
+    assert.equal(directContext.incident_id, 'active');
+    assert.equal(directContext.ledger_count, 9);
+    assert.equal(directContext.synthetic, true);
+    assert.equal(directContext.contains_imported, true);
+    assert.equal(directContext.scope, 'active_workspace_ledger');
+    assert.equal(directContext.ledger.filter((f) => f.synthetic).length, 6);
+
+    const wrappedContext = await getIncidentContextAction({
+      inputs: { incidentId: 'active' },
+    });
+    assert.equal(wrappedContext.status, 'SUCCESS');
+    assert.equal(wrappedContext.incident_id, 'active');
+
+    const directSimilar = await findSimilarIncidentsAction({
+      service: 'checkout-service',
+      context: { moduleKey: 'find-similar-incidents-action' },
+    });
+    assert.equal(directSimilar.status, 'SUCCESS');
+    assert.ok(directSimilar.count >= 1);
+    assert.equal(directSimilar.synthetic, true);
+    assert.ok(
+      directSimilar.scenarios.every(
+        (scenario) =>
+          scenario.synthetic === true &&
+          scenario.label === BENCHMARK_LABEL &&
+          scenario.services.includes('checkout-service'),
+      ),
+    );
+
+    const emptySimilar = await findSimilarIncidentsAction();
+    assert.equal(emptySimilar.status, 'SUCCESS');
+    assert.ok(emptySimilar.count >= directSimilar.count);
+
+    const missingContext = await getIncidentContextAction();
+    assert.equal(missingContext.status, 'ERROR');
+    assert.match(missingContext.message, /incidentId is required/);
+  });
+
   await t.test('runBenchmark completes all five scenarios without mutating storage', async () => {
     const snapshotBefore = JSON.stringify(Array.from(kvStore.entries()).sort());
     let completed = [];
@@ -652,20 +714,39 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
     );
   });
 
-  await t.test('resetDemoData clears the ledger and clears run/proposal state', async () => {
+  await t.test('mixed evidence is scored deterministically and demo reload preserves imports', async () => {
+    const generated = await invoke('generateHypotheses');
+    assert.equal(generated.status, 'SUCCESS', generated.message);
+    assert.equal(generated.source, 'deterministic');
+    assert.equal(generated.fallback_used, false);
+    assert.ok(generated.hypotheses.length > 0);
+    const proposal = await invoke('getProposal');
+    const reload = await invoke('loadDemoScenario');
+    assert.equal(reload.status, 'SUCCESS');
+    assert.equal(reload.fact_ids.length, 9);
+    assert.equal((await invoke('getProposal')).needs_run, true);
+    if (proposal.proposal) {
+      const stale = await invoke('recordDecision', { proposal_id: proposal.proposal.proposal_id, decision: 'approve' });
+      assert.equal(stale.status, 'ERROR');
+    }
+  });
+
+  await t.test('resetDemoData preserves imported evidence and clears stale run/proposal state', async () => {
     const reset = await invoke('resetDemoData');
     assert.equal(reset.status, 'SUCCESS');
     assert.equal(reset.cleared, 6);
+    assert.equal(reset.retained, 3);
 
     const ledger = await invoke('getLedger');
     assert.equal(ledger.status, 'SUCCESS');
-    assert.equal(ledger.facts.length, 0);
-    assert.equal(ledger.count, 0);
+    assert.equal(ledger.facts.length, 3);
+    assert.equal(ledger.count, 3);
+    assert.ok(ledger.facts.every((f) => !f.synthetic));
 
     const counts = await invoke('getFactSourceCounts');
     assert.deepEqual(
       { seeded: counts.seeded, imported: counts.imported, total: counts.total },
-      { seeded: 0, imported: 0, total: 0 },
+      { seeded: 0, imported: 3, total: 3 },
     );
 
     const proposal = await invoke('getProposal');
@@ -687,6 +768,7 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
     assert.equal(reload.status, 'SUCCESS');
     assert.equal(reload.count, 6);
     const reloadedLedger = await invoke('getLedger');
-    assert.equal(reloadedLedger.count, 6);
+    assert.equal(reloadedLedger.count, 9);
+    assert.equal(reloadedLedger.facts.filter((f) => !f.synthetic).length, 3);
   });
 });

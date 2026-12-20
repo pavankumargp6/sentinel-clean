@@ -28,7 +28,7 @@
 | 2.5 | Click **Approve** | `recordDecision` → `SUCCESS`, `audit_id` | Audit log shows 1 entry |
 | 2.6 | Click **Generate Postmortem** | `getPostmortem` → `SUCCESS`, `available: true` | Markdown displays in Postmortem tab |
 | 2.7 | Click **Run Benchmark** | `runBenchmark` → `SUCCESS` (after 5 invocations) | Benchmark table shows 5 synthetic scenarios, metrics computed |
-| 2.8 | Click **Reset demo data** | `resetDemoData` → `SUCCESS`, `cleared: 6` | Ledger empty, onboarding reappears |
+| 2.8 | Click **Reset demo data** | `resetDemoData` → `SUCCESS`, `cleared: 6; retained: count of imported facts` | Only seeded demo facts cleared; any imported facts remain |
 | 2.9 | Click **Load demo scenario** again | `loadDemoScenario` → `SUCCESS`, `count: 6` | Repeatable, no duplicates |
 
 **Pass criteria:** All steps succeed, no console errors, no partial writes.
@@ -159,3 +159,6 @@ If any check fails on the target site:
 3. `forge deploy --non-interactive -e development`
 4. `forge install --upgrade` (if scope changed)
 5. Re-run checklist from §2
+## Teamwork Graph and tool acceptance
+
+Open Incident → Teamwork Graph and enter a linked Jira issue key. Verify returned work item summaries and upstream/downstream groups against Jira. A blank or failed query is not proof. Run the Rovo active context tool with `incidentId=active`; the response must distinguish demo facts from imports. Refer to RELEASE_CHECKLIST.md.

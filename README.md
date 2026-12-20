@@ -27,7 +27,7 @@ Sentinel addresses this by enforcing **evidence-first incident analysis** with d
 ├─────────────────────────────────────────────────────────────────┤
 │  ┌─────────────┐   ┌─────────────┐   ┌─────────────────────┐   │
 │  │  Jira       │   │ Confluence  │   │  Teamwork Graph     │   │
-│  │  (issues,   │   │  (runbooks, │   │  (issue metadata)   │   │
+│  │  (issues,   │   │  (runbooks, │   │  (dependencies)   │   │
 │  │   changes)  │   │   pages)    │   │                     │   │
 │  └──────┬──────┘   └──────┬──────┘   └──────────┬──────────┘   │
 │         │                 │                     │              │
@@ -138,7 +138,7 @@ cd sentinel-clean
 npm install
 
 # Local verification (no Forge CLI auth needed)
-npm test              # 146 tests pass
+npm test              # 154 tests pass
 npm run lint          # ESLint passes
 node --check src/index.js src/benchmark.js src/fixtures.js src/deterministicHypotheses.js src/demoHypotheses.js src/postmortem.js src/confluenceFormat.js
 git diff --check      # No whitespace errors
@@ -166,7 +166,7 @@ forge install --upgrade
 | Module | Key | Purpose |
 |--------|-----|---------|
 | `jira:globalPage` | `sentinel-clean-global-page` | Main UI |
-| `function` | `resolver` | Main backend resolver handler (16 resolvers) |
+| `function` | `resolver` | Main backend resolver handler (17 resolvers) |
 | `function` | `getIncidentContext`, `findSimilarIncidents` | Direct action handlers for Rovo/MCP |
 | `action` | `get-incident-context-action`, `find-similar-incidents-action` | Rovo/MCP tools |
 | `rovo:mcp` | `sentinel-mcp` | MCP server exposing tools |
@@ -186,8 +186,8 @@ forge install --upgrade
 | **Confluence Publish** | Requires `write:page:confluence` (major version → upgrade) | ✅ Documented |
 | **Jira Import** | Reads up to 100 issues per call (pagination not implemented) | ⚠️ Known limit |
 | **Confluence Import** | Storage format parser handles `<li>` and numbered `<p>` only | ⚠️ Known limit |
-| **Teamwork Graph** | Minimal query only; not used in scoring | ✅ Verified |
-| **Data Isolation** | KVS is per-installation; no cross-site leakage | ✅ By design |
+| **Teamwork Graph** | User-permission-filtered dependency lookup; does not affect causal scores, max 25 per direction | Runtime mock tests pass; live test pending |
+| **Data Isolation** | KVS is installation-wide, not per-user; use only non-confidential test data until a per-record authorization model is implemented | Known limitation |
 | **Runs on Atlassian** | No external egress declared; badge preserved | ✅ Verified |
 
 ---
@@ -196,14 +196,15 @@ forge install --upgrade
 
 | Feature | Real (Production Data) | Synthetic (Demo/Evaluation) |
 |---------|------------------------|----------------------------|
-| **Fact Ledger** | Jira issues, Confluence runbook steps, Teamwork Graph | Demo fixtures (6 facts), benchmark scenarios (5×) |
+| **Fact Ledger** | Jira issues and Confluence runbook steps | Demo fixtures (6 facts), benchmark scenarios (5×) |
+| **Incident context** | Teamwork Graph upstream/downstream/linked work (not persisted) | None |
 | **Hypotheses** | Deterministic cluster rules over Jira/Confluence/ledger facts | Fixed 3-hypothesis demo fixture + cluster-derived benchmark hypotheses |
 | **Scoring** | Pure JS algorithm — **always real** | Same algorithm on synthetic facts |
 | **Proposals** | Derived from top-scored hypothesis | Derived from the deterministic demo hypotheses |
 | **Audit Log** | Human decisions on real proposals | Human decisions on demo proposals |
 | **Postmortem** | Built from stored run/proposal/audits | Built from demo run/proposal/audits |
 | **Benchmark** | N/A — evaluation only | 5 developer-authored scenarios with known ground truth |
-| **MCP/Rovo Tools** | Read real ledger + stored run | Return `synthetic: true` for benchmark matches |
+| **MCP/Rovo Tools** | Read active ledger + stored run, with per-fact provenance | Benchmark matches are explicitly synthetic |
 | **Confluence Publish** | Creates real page with real content | N/A (no demo publish) |
 
 > **Key principle:** The scoring algorithm, audit log, postmortem builder, and benchmark harness are **pure functions** tested with Node `node:test` — no Forge runtime required. They produce identical results whether inputs come from a real Atlassian site or synthetic fixtures.
@@ -261,7 +262,7 @@ Sentinel targets **software engineering teams** running incident response in Jir
 |----------------|---------------|
 | **Rovo Agent** | `manifest.yml` → `rovo:agent` module `sentinel-agent` with prompt enforcing citation discipline and "insufficient evidence" fallback; `src/index.js` exports `getIncidentContext` and `findSimilarIncidents` action handlers backed by dedicated function modules |
 | **MCP Server** | `manifest.yml` → `rovo:mcp` module `sentinel-mcp` exposing the same two actions plus `app.rovo` discovery metadata; tools return summaries (not raw payloads) with `synthetic: true` labels |
-| **Teamwork Graph** | `src/index.js` — `testTwgRead` resolver executes `api.asUser().requestTeamworkGraph()` with minimal query; scope `read:graph:issue:jira` declared; returns `{ status: "SUCCESS" }` in tests |
+| **Teamwork Graph** | `src/teamworkGraph.js` and `getGraphDependencies` — documented `jiraWorkItemHierarchy` curated query with upstream, downstream and linked results from `api.asUser().requestTeamworkGraph()`; mock transport tests pass, live tenant verification pending |
 
 ---
 
@@ -345,3 +346,6 @@ MIT — See `LICENSE` for details.
 ---
 
 *Built for Atlassian Codegeist 2026. Sentinel: evidence over ego.*
+
+### Release verification
+See [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for live test fixtures, acceptance gates, demo timing and known limitations. Follow [SHARING_STEPS.md](SHARING_STEPS.md) for judge access.

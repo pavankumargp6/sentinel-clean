@@ -161,6 +161,9 @@ All tested with `node:test` — 146 tests pass.
 
 ## Honest Assessment
 
-> **Everything in "Real" column above is tested and working in isolation.**
-> **Everything in "Synthetic" column is explicitly labelled and never presented as real.**
+> **Code paths have automated test coverage. A deployed demonstration still needs live API verification.**
+> **Seeded demo and benchmark data are explicitly labelled synthetic. Imported test records can also be authored test data and must not be described as real outages.**
 > **Everything marked UNVERIFIED requires manual verification on a live Atlassian site.**
+## Teamwork Graph and provenance
+
+Graph dependency output is live user-permission-filtered context when the call succeeds, not scoring evidence. The curated query tests use mocked transport; actual non-empty relationships are pending a tenant-side test. Each stored demo fact is marked synthetic in the UI and active-context tool. The demo reset preserves imported evidence. KVS is shared within an installation; use only non-confidential sample data.

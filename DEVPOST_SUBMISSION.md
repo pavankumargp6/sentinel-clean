@@ -15,7 +15,7 @@ Software teams waste hours during incidents guessing root causes, documenting de
 ## Solution Overview
 Sentinel provides a complete incident analysis pipeline:
 
-1. **Fact Ledger** — Deterministic facts from demo fixtures, Jira issues, Confluence runbooks, or Teamwork Graph
+1. **Fact Ledger** — Deterministic facts from demo fixtures, Jira issues and Confluence runbooks; a separate Teamwork Graph panel surfaces permission-filtered incident dependencies
 2. **Deterministic Hypothesis Engine** — Pure-JS rules group causal ledger facts by evidence cluster and propose grounded candidates; the seeded demo uses three fixed fixture hypotheses. No external model call is made
 3. **Deterministic Scoring** — Pure JS algorithm: noisy-OR per evidence cluster, hallucination guard, remediation guard, confidence = support × (1 − contradiction)
 4. **Remediation Proposal** — Top hypothesis → human-executed action with blast radius
@@ -31,7 +31,7 @@ Sentinel provides a complete incident analysis pipeline:
 | Module | Key | Purpose |
 |--------|-----|---------|
 | `jira:globalPage` | `sentinel-clean-global-page` | Main UI (UI Kit 2) |
-| `function` | `resolver` | Main backend resolver handler (16 resolvers) |
+| `function` | `resolver` | Main backend resolver handler (17 resolvers) |
 | `function` | `getIncidentContext` | Direct Rovo/MCP action handler |
 | `function` | `findSimilarIncidents` | Direct Rovo/MCP action handler |
 | `action` | `get-incident-context-action`, `find-similar-incidents-action` | Rovo/MCP tools |
@@ -65,7 +65,7 @@ app:
 - **Confluence**: `GET /wiki/api/v2/pages/{id}?body-format=storage` — page read
 - **Confluence**: `GET /wiki/api/v2/spaces?keys={key}` — space lookup
 - **Confluence**: `POST /wiki/api/v2/pages` — page create
-- **Teamwork Graph**: GraphQL `query { __typename }` — minimal verification
+- **Teamwork Graph**: `jiraWorkItemHierarchy` curated GraphQL query — upstream blockers/parents, downstream blocked work/children and linked issues; no effect on confidence score
 
 ### Egress
 **None declared.** All product APIs are internal Atlassian endpoints via `api.asUser()`.
@@ -75,7 +75,7 @@ app:
 
 ## Bonus Category Selections with Proof
 
-### ✅ Rovo Agent
+### Rovo Agent (live test pending)
 **Manifest:** `rovo:agent` module `sentinel-agent`
 ```yaml
 rovo:agent:
@@ -93,7 +93,7 @@ rovo:agent:
 ```
 
 **Exported Action Handlers (`src/index.js`):**
-- `getIncidentContext(payload)` — returns ledger facts + stored run summary, `synthetic: false`
+- `getIncidentContext(payload)` — returns active workspace ledger + stored run summary; accepts `incidentId=active` and labels each demo fact synthetic
 - `findSimilarIncidents(payload)` — returns filtered benchmark scenarios, `synthetic: true`
 
 The same logic is also registered as resolvers for UI/bridge callers. The
@@ -101,7 +101,7 @@ The same logic is also registered as resolvers for UI/bridge callers. The
 (`index.getIncidentContext`, `index.findSimilarIncidents`) so Rovo/MCP action
 payloads bypass the `@forge/resolver` envelope.
 
-### ✅ MCP Server
+### MCP Server (live test pending)
 **Manifest:** `rovo:mcp` module `sentinel-mcp`
 ```yaml
 rovo:mcp:
@@ -114,19 +114,10 @@ rovo:mcp:
 
 Exposes the same two actions as MCP tools for custom agents in Rovo Studio and external clients. Tools return summaries, not raw KVS payloads.
 
-### ✅ Teamwork Graph
-**Resolver:** `testTwgRead` (`src/index.js`)
-```javascript
-resolver.define('testTwgRead', async () => {
-  const response = await api.asUser().requestTeamworkGraph({
-    query: `query { __typename }`
-  });
-  return { status: 'SUCCESS', data: response };
-});
-```
+### Teamwork Graph (live test pending)
+**Resolver:** `getGraphDependencies` uses the Jira REST issue lookup and the documented Teamwork Graph `jiraWorkItemHierarchy` query. It filters into upstream, downstream and linked groups using the current user's authorization and does not cache graph data or introduce it as causal evidence. Jira issue ARIs are constructed from the trusted Forge context and Jira's returned ID.
 
-**Scope:** `read:graph:issue:jira` declared in manifest.
-**Test:** Returns `{ status: "SUCCESS" }` in unit tests.
+**Scope:** `read:graph:issue:jira` declared. Tests cover the real Forge SDK response shape with mocked transport, invalid identifiers, HTTP and GraphQL errors, directional results and pagination warnings. Live relationship retrieval must be verified before claiming the bonus.
 
 ## Technical Highlights
 
@@ -139,7 +130,7 @@ resolver.define('testTwgRead', async () => {
 - `ledger.js` / `runStore.js` / `auditLog.js` / `remediation.js` — validated shapes
 
 ### Test Coverage
-- **146 tests** (`node:test`, no network, no live Forge runtime)
+- **154 tests** (`node:test`, no network, no live Forge runtime)
 - Pure logic: scoring, benchmark, postmortem, confluence format, ledger, run store, audit log
 - Resolver empty states: 16 tests (all return SUCCESS/ERROR, never throw)
 - Import/MCP: mocked `api.asUser()` + action-payload shapes
@@ -153,7 +144,7 @@ resolver.define('testTwgRead', async () => {
 - KVS `FAIL_IF_EXISTS` for append-only audit log
 
 ## Live Verification Status
-Deployed to the development environment (`one-atlas-zgkb.atlassian.net`, app v7.2.0, Runs on Atlassian eligible). v7.2.0 removes the `llm` module and `@forge/llm` dependency so the app consumes no Forge LLM credits. Pre-recording browser checks on v7.2.0 are tracked in `VERIFICATION.md`:
+Deployed to the development environment (`one-atlas-zgkb.atlassian.net`, app v7.2.0, Runs on Atlassian eligible). v7.2.0 removes the `llm` module and `@forge/llm` dependency so the app consumes no Forge LLM credits. Prior version notes are tracked in `VERIFICATION.md`; the new dependency/provenance release candidate has not been deployed or retested live yet:
 - Load demo scenario → 6 facts (Seeded 6 / Imported 0 / Total 6) — verified on v7.1.0; recheck pending on v7.2.0
 - Hypothesis Engine → 3 scored hypotheses via deterministic rules (`deterministic-rules-v1`) — resolver tests pass; live browser recheck pending
 - Proposal → rollback `checkout-service` with blast radius and instructions — verified on v7.1.0; recheck pending on v7.2.0
@@ -164,13 +155,12 @@ Deployed to the development environment (`one-atlas-zgkb.atlassian.net`, app v7.
 [To be added after recording]
 
 ## Installation Instructions
-```bash
-forge login
-forge lint
-forge deploy --non-interactive -e development --approve MAJOR_VERSION_RULE
-forge install --upgrade --non-interactive --confirm-scopes -e development --site <site> --product Jira
-forge install --upgrade --non-interactive --confirm-scopes -e development --site <site> --product Confluence
-```
+
+Judge installation URL: **[Replace with actual production distribution link]**.
+
+The judge should be an administrator of a test site with Jira and Confluence. Open the actual generated link, authorize the install, then open Sentinel in Jira's app navigation. Load the seeded demo and use Evidence → Hypotheses → Proposal → Audit → Postmortem → Benchmark. Follow `RELEASE_CHECKLIST.md` for live product and graph checks.
+
+Use only non-confidential test records: the current KVS evidence workspace is shared per installation, not individually access-controlled. The confidence score is a heuristic, not a calibrated probability. The blast radius and five evaluation scenarios are authored test fixtures, and Sentinel never executes remediation.
 
 ## Repository
 https://github.com/pavankumargp6/sentinel-clean
