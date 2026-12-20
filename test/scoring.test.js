@@ -8,7 +8,7 @@ import {
   calculateConfidence,
   rankHypotheses,
 } from '../src/scoring.js';
-import { generateMockHypotheses } from '../src/mockLLM.js';
+import { generateDemoHypotheses } from '../src/demoHypotheses.js';
 
 const FIXED_NOW = 1760000000000;
 
@@ -266,7 +266,7 @@ test('support below 0.2 sets insufficient_evidence', () => {
 
 test('the root-cause hypothesis outranks the decoy and hallucination on demo data', () => {
   const facts = demoFacts();
-  const hypotheses = generateMockHypotheses(applyCausalInversionGuard(facts));
+  const hypotheses = generateDemoHypotheses(applyCausalInversionGuard(facts));
 
   assert.equal(hypotheses.length, 3);
 
@@ -287,7 +287,7 @@ test('the root-cause hypothesis outranks the decoy and hallucination on demo dat
 });
 
 test('mock citations include alert context and decoy contradictions', () => {
-  const hypotheses = generateMockHypotheses(
+  const hypotheses = generateDemoHypotheses(
     applyCausalInversionGuard(demoFacts()),
   );
   const [root, decoy, hallucination] = hypotheses;
@@ -359,7 +359,7 @@ test('ranking uses confidence, corroboration, then causal cluster count', () => 
 });
 
 test('mock hypothesis text matches the demo fixtures', () => {
-  const hypotheses = generateMockHypotheses(
+  const hypotheses = generateDemoHypotheses(
     applyCausalInversionGuard(demoFacts()),
   );
 

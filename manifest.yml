@@ -70,10 +70,6 @@ modules:
       actions:
         - get-incident-context-action
         - find-similar-incidents-action
-  llm:
-    - key: sentinel-llm
-      model:
-        - claude
 resources:
   - key: main
     path: src/frontend/index.jsx

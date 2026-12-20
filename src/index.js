@@ -9,7 +9,7 @@ import {
   calculateConfidence,
   rankHypotheses,
 } from './scoring.js';
-import { generateHypotheses as generateHypothesesWithLLM } from './llm.js';
+import { generateDeterministicHypotheses } from './deterministicHypotheses.js';
 import { proposalKey } from './remediation.js';
 import {
   LAST_PROPOSAL_KEY,
@@ -413,7 +413,7 @@ resolver.define('getLedger', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Session 3: hypothesis engine (Forge LLM with deterministic fallback)
+// Session 3: deterministic hypothesis engine (no external model calls)
 // ---------------------------------------------------------------------------
 
 resolver.define('generateHypotheses', async () => {
@@ -427,7 +427,7 @@ resolver.define('generateHypotheses', async () => {
     const blockedFactIds = facts
       .filter((fact) => fact.fact_type === 'remediation_action')
       .map((fact) => fact.fact_id);
-    const generated = await generateHypothesesWithLLM(
+    const generated = generateDeterministicHypotheses(
       filteredFacts,
       blockedFactIds,
     );
@@ -501,9 +501,9 @@ resolver.define('getProposal', async () => {
     const { facts, missing } = await readLedgerFacts();
     warnAboutMissing('getProposal', missing);
 
-    // One run, one truth: getProposal must not call the model again. It reads
-    // the ranked run saved by generateHypotheses, so the approval card cannot
-    // disagree with the hypothesis table the user just saw.
+    // One run, one truth: getProposal reads the ranked run saved by
+    // generateHypotheses instead of regenerating it, so the approval card
+    // cannot disagree with the hypothesis table the user just saw.
     const storedRun = await kvs.get(LAST_RUN_KEY);
     if (!isStoredRun(storedRun)) {
       return {
@@ -735,11 +735,10 @@ resolver.define('runBenchmark', async (request = {}) => {
     const completedSet = new Set(completed);
     const scenarios = buildBenchmarkScenarios();
 
-    // Run exactly one pending scenario per resolver invocation. The resolver
-    // limit is 25 seconds, and one real model call can use up to 22 seconds
-    // (one 15-second attempt plus a retry), so stacking scenarios here would
-    // risk a timeout. The UI calls this resolver again with the completed IDs
-    // until every scenario has a result.
+    // Run exactly one pending scenario per resolver invocation so each UI
+    // request stays small and can show progress as results arrive. The UI
+    // calls this resolver again with the completed IDs until every scenario
+    // has a result.
     const next = scenarios.find(
       (scenario) => !completedSet.has(scenario.id),
     );
@@ -756,18 +755,17 @@ resolver.define('runBenchmark', async (request = {}) => {
       };
     }
 
-    // The benchmark generator is a thin wrapper around the real LLM. Unlike
-    // the production hypothesis path, it deliberately passes
-    // remediation_action facts to the model so the rollback-trap scenario is
-    // observable. It also passes no parser-level blocked IDs: the facts are
-    // synthetic, and retaining a remediation citation lets the deterministic
-    // scorer block and count it instead of the parser silently dropping it.
-    // The production path still filters remediation facts before generation
-    // and passes their IDs to the parser. A mock fallback is returned
-    // normally; the benchmark marks it "not evaluated" instead of counting it
-    // as a model prediction.
-    const generate = async (scenario) =>
-      generateHypothesesWithLLM(scenario.facts, []);
+    // The benchmark generator is the same deterministic engine used in
+    // production. The deterministic generator itself excludes remediation
+    // actions, so even though the synthetic scenarios include a remediation
+    // bait fact, the generator never proposes it as a cause. The scorer still
+    // independently blocks remediation citations if a malformed run includes
+    // one. The synthetic fixtures never touch the live ledger and no external
+    // model is ever called.
+    const generate = (scenario) =>
+      generateDeterministicHypotheses(
+        applyCausalInversionGuard(scenario.facts),
+      );
 
     const scenarioRun = await runBenchmarkWithScenarios({
       scenarios: [next],

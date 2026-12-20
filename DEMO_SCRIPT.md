@@ -4,7 +4,7 @@
 
 | Criteria | Weight | Demo Coverage |
 |----------|--------|---------------|
-| Technical Implementation | 30% | Forge modules, KVS, LLM, API, pure JS scoring |
+| Technical Implementation | 30% | Forge modules, KVS, deterministic rules engine, API, pure JS scoring |
 | Problem Solving | 25% | Evidence-first incident analysis, no guessing |
 | User Experience | 20% | UI Kit 2 tabs, loading/empty states, onboarding |
 | Innovation | 15% | Deterministic scoring, Rovo agent, MCP, benchmark |
@@ -26,12 +26,12 @@
 
 ### 1:00–1:45 — Run Hypothesis Engine (Innovation, Technical)
 **Action:** Click **Run Hypothesis Engine** → wait for 3 scored hypotheses
-**Say:** "Forge LLM (Claude) generates hypotheses when available. If it fails — network, timeout, malformed JSON — we fall back to a deterministic mock. The mock is NOT the product; it's the safety net. Scoring is ALWAYS pure JavaScript."
+**Say:** "Hypothesis generation is deterministic and runs entirely inside the Forge function — no external model call, no Forge LLM credits, no data leaving Atlassian. Causal facts are grouped by evidence cluster, ranked, and proposed as candidates. For the seeded demo we show three fixed fixture hypotheses so the guards are easy to inspect. Scoring is ALWAYS pure JavaScript."
 **Show:** 
 - Hypotheses tab → 3 scored hypotheses
 - Confidence lozenges (Green ≥0.7, Yellow ≥0.4, Red <0.4)
 - Evidence citations with "Blocked: X hallucinated facts"
-- Source badge: "LLM" (green) or "Mock fallback" (warning)
+- Source badge: "Deterministic" (`deterministic-rules-v1`)
 
 ### 1:45–2:30 — Remediation Proposal (Problem Solving, UX)
 **Action:** Click **Get Remediation Proposal** → shows rollback with blast radius → Click **Approve** with note
@@ -59,10 +59,10 @@
 
 ### 4:00–4:30 — Benchmark (Innovation, Technical)
 **Action:** Click **Run Benchmark** → wait for 5 scenarios → show metrics
-**Say:** "5 developer-authored synthetic scenarios with KNOWN ground truth. Not production data. Runs one scenario per resolver invocation (25s timeout). Mock fallback scenarios marked `evaluated: false` and EXCLUDED from accuracy. Metrics: Top-1, Top-3, Abstention correctness. Running tallies persist across runs."
+**Say:** "5 developer-authored synthetic scenarios with KNOWN ground truth. Not production data. Each scenario is evaluated by the same deterministic generator used in production. Runs one scenario per resolver invocation. Metrics: Top-1, Top-3, Abstention correctness. Running tallies persist across runs; any legacy fallback result would be marked not evaluated and excluded from accuracy."
 **Show:** 
 - Summary metrics (Top-1 accuracy, Top-3, Abstention)
-- Results table with Source (LLM/Mock) and Tally columns
+- Results table with Source (Deterministic) and Tally columns
 - "Label: synthetic scenarios authored by the developer"
 
 ### 4:30–5:00 — Import & Rovo (Innovation, Problem Solving)
@@ -79,10 +79,10 @@
 
 | Question | Answer |
 |----------|--------|
-| "Why not just use the LLM for everything?" | LLM generates text; scoring is deterministic. We don't trust probabilistic models for confidence calculations. |
-| "What if the LLM is wrong?" | Hallucination guard rejects unknown fact IDs. Remediation guard blocks response actions as causes. Scoring validates every citation. |
-| "Is the benchmark realistic?" | It's synthetic — 5 scenarios with known answers. Measures whether the PIPELINE (generation + scoring) recovers the ground truth. Mock fallbacks excluded. |
-| "Can this run without Forge LLM?" | Yes. Deterministic mock fallback is the default path if LLM unavailable. App is fully functional without it. |
+| "Why not just use the LLM for everything?" | Every Forge LLM call is billable (no free LLM credits) and probabilistic. Deterministic cluster rules + scoring give reproducible results at $0 LLM cost. |
+| "What if a hypothesis is wrong?" | Hallucination guard rejects unknown fact IDs. Remediation guard blocks response actions as causes. Scoring validates every citation. |
+| "Is the benchmark realistic?" | It's synthetic — 5 scenarios with known answers. Measures whether the pipeline (generation + scoring) recovers the ground truth. |
+| "Does this need an external model?" | No. There is no `llm` module or `@forge/llm` dependency; the app makes no model calls and consumes no Forge LLM credits. |
 | "How does this differ from Jira Automation?" | Evidence-first, not trigger-first. Audit trail. Generated postmortems. Benchmark for accuracy. Rovo agent for natural language queries. |
 | "What about data privacy?" | All data in your site's KVS. `api.asUser()` for product APIs — your permissions. No external egress declared. |
 
@@ -90,14 +90,14 @@
 
 ## Demo Checklist (Pre-Flight)
 
-- [ ] `npm test` passes (158 tests)
+- [ ] `npm test` passes (146 tests)
 - [ ] `npm run lint` passes
 - [ ] `forge deploy` completed
 - [ ] `forge install --upgrade` completed
 - [ ] App opens in Jira left nav
 - [ ] Onboarding message visible
 - [ ] Demo scenario loads 6 facts
-- [ ] Hypothesis engine runs (LLM or mock)
+- [ ] Hypothesis engine runs deterministically (3 scored hypotheses)
 - [ ] Proposal generates and can be approved
 - [ ] Audit log shows decision
 - [ ] Postmortem generates with 6 sections
@@ -111,7 +111,7 @@
 
 | Failure | Fallback |
 |---------|----------|
-| Forge LLM unavailable | Mock fallback — shows "LLM fallback used" notice, still scores 3 hypotheses |
+| Resolver returns an error | Show the error message; stored ledger data remains intact; retry after reload |
 | Confluence publish 403 | Show error message — "Access denied: you do not have permission" (graceful) |
 | Jira import 404 | Show "No issues found" — not a crash |
 | Benchmark times out | Show partial results — "X scenario(s) still pending" |

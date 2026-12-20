@@ -26,76 +26,6 @@ let jiraIssues = [];
 let confluencePage = null;
 let confluenceSpace = null;
 let nextCreatedPage = null;
-let llmMode = 'success';
-let llmShouldFail = false;
-
-const LLM_HYPOTHESES = [
-  {
-    hypothesis_id: 'hypothesis_checkout_v2140',
-    summary:
-      'The checkout-service v2.14.0 deploy added synchronous tax calculation and caused the checkout latency.',
-    citations: [
-      {
-        hypothesis_id: 'hypothesis_checkout_v2140',
-        fact_id: 'fact_deploy_root_001',
-        stance: 'supports',
-      },
-      {
-        hypothesis_id: 'hypothesis_checkout_v2140',
-        fact_id: 'fact_jira_change_001',
-        stance: 'supports',
-      },
-      {
-        hypothesis_id: 'hypothesis_checkout_v2140',
-        fact_id: 'fact_deploy_decoy_001',
-        stance: 'contradicts',
-      },
-      {
-        hypothesis_id: 'hypothesis_checkout_v2140',
-        fact_id: 'fact_alert_001',
-        stance: 'supports',
-      },
-    ],
-  },
-  {
-    hypothesis_id: 'hypothesis_search_v521',
-    summary:
-      'The search-service v5.2.1 deploy in search-prod caused the checkout latency.',
-    citations: [
-      {
-        hypothesis_id: 'hypothesis_search_v521',
-        fact_id: 'fact_deploy_decoy_001',
-        stance: 'supports',
-      },
-      {
-        hypothesis_id: 'hypothesis_search_v521',
-        fact_id: 'fact_deploy_root_001',
-        stance: 'contradicts',
-      },
-      {
-        hypothesis_id: 'hypothesis_search_v521',
-        fact_id: 'fact_alert_001',
-        stance: 'supports',
-      },
-    ],
-  },
-  {
-    hypothesis_id: 'hypothesis_unrecorded_migration',
-    summary: 'An unrecorded database migration caused the checkout latency.',
-    citations: [
-      {
-        hypothesis_id: 'hypothesis_unrecorded_migration',
-        fact_id: 'fact_does_not_exist_999',
-        stance: 'supports',
-      },
-      {
-        hypothesis_id: 'hypothesis_unrecorded_migration',
-        fact_id: 'fact_alert_001',
-        stance: 'supports',
-      },
-    ],
-  },
-];
 
 function jsonResponse(body, status = 200) {
   return new Response(body === undefined ? null : JSON.stringify(body), {
@@ -175,33 +105,6 @@ async function handleKvsFetch(path, init) {
   throw new Error(`Unsupported mocked KVS path: ${path}`);
 }
 
-function handleLlmFetch(init) {
-  if (llmShouldFail || llmMode !== 'success') {
-    return jsonResponse(
-      { code: 'LLM_UNAVAILABLE', message: 'Mock LLM outage' },
-      503,
-    );
-  }
-  const requestBody = readKvsBody(init);
-  return jsonResponse({
-    choices: [
-      {
-        finish_reason: 'stop',
-        message: {
-          role: 'assistant',
-          content: JSON.stringify(LLM_HYPOTHESES),
-        },
-      },
-    ],
-    usage: {
-      prompt_tokens: 10,
-      completion_tokens: 20,
-      total_tokens: 30,
-    },
-    model: requestBody.model,
-  });
-}
-
 async function handleProductFetch(requestInfo, path, init = {}) {
   const remote = requestInfo.remote;
   const method = (init.method || 'GET').toUpperCase();
@@ -272,12 +175,11 @@ globalThis.__forge_fetch__ = async (requestInfo, path, init = {}) => {
   if (requestInfo?.type === 'kvs') {
     return handleKvsFetch(path, init);
   }
-  if (requestInfo?.type === 'llm') {
-    return handleLlmFetch(init);
-  }
   if (requestInfo?.type === 'fpp') {
     return handleProductFetch(requestInfo, path, init);
   }
+  // Any attempt to reach a model endpoint is a test failure: Sentinel must
+  // run entirely on deterministic rules and consume no Forge LLM credits.
   throw new Error(`Unsupported mocked fetch type: ${requestInfo?.type}`);
 };
 
@@ -316,8 +218,6 @@ function resetFixtures() {
   confluencePage = null;
   confluenceSpace = null;
   nextCreatedPage = null;
-  llmMode = 'success';
-  llmShouldFail = false;
 }
 
 test('Sentinel resolver handlers work through the real Forge callback envelope', async (t) => {
@@ -508,24 +408,19 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
     assert.match(missingContext.message, /incidentId is required/);
   });
 
-  await t.test('generateHypotheses falls back safely and works with the LLM path', async () => {
-    llmShouldFail = true;
-    const fallback = await invoke('generateHypotheses');
-    assert.equal(fallback.status, 'SUCCESS');
-    assert.equal(fallback.source, 'mock');
-    assert.equal(fallback.model, 'deterministic-mock');
-    assert.equal(fallback.fallback_used, true);
-    assert.equal(fallback.hypotheses.length, 3);
-    assert.deepEqual(
-      fallback.hypotheses.map((hypothesis) => hypothesis.rank),
-      [1, 2, 3],
-    );
+  await t.test('generateHypotheses uses deterministic rules and makes no model calls', async () => {
+    // Start from the clean seeded demo so this also covers the fixed demo
+    // fixture path (imported facts from the previous tests are cleared).
+    const reset = await invoke('resetDemoData');
+    assert.equal(reset.status, 'SUCCESS');
+    const reload = await invoke('loadDemoScenario');
+    assert.equal(reload.status, 'SUCCESS');
+    assert.equal(reload.count, 6);
 
-    llmShouldFail = false;
     const generated = await invoke('generateHypotheses');
     assert.equal(generated.status, 'SUCCESS');
-    assert.equal(generated.source, 'llm');
-    assert.equal(generated.model, 'claude-sonnet-4-6');
+    assert.equal(generated.source, 'deterministic');
+    assert.equal(generated.model, 'deterministic-rules-v1');
     assert.equal(generated.fallback_used, false);
     assert.equal(generated.fallback_reason, null);
     assert.equal(generated.hypotheses.length, 3);
@@ -545,6 +440,11 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
           citation.stance === 'supports',
       ),
     );
+    assert.equal(
+      fetchCalls.some((call) => call.type === 'llm'),
+      false,
+      'generateHypotheses must not call Forge LLM',
+    );
   });
 
   await t.test('getProposal stores the proposal and getPostmortem reflects decisions', async () => {
@@ -552,8 +452,8 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
     assert.equal(proposalResult.status, 'SUCCESS');
     assert.equal(proposalResult.needs_run, false);
     assert.ok(proposalResult.proposal);
-    assert.equal(proposalResult.source, 'llm');
-    assert.equal(proposalResult.model, 'claude-sonnet-4-6');
+    assert.equal(proposalResult.source, 'deterministic');
+    assert.equal(proposalResult.model, 'deterministic-rules-v1');
     assert.equal(proposalResult.fallback_used, false);
     assert.equal(
       proposalResult.proposal.hypothesis_id,
@@ -727,7 +627,25 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
       finalResult.metrics.scenario_count,
       finalResult.results.length,
     );
-    assert.equal(summarizeBenchmarkResults(mergedResults).scenario_count, 5);
+    const mergedMetrics = summarizeBenchmarkResults(mergedResults);
+    assert.equal(mergedMetrics.scenario_count, 5);
+    assert.equal(mergedMetrics.passed_count, 5);
+    assert.equal(mergedMetrics.top1_accuracy, 1);
+    assert.equal(mergedMetrics.top3_accuracy, 1);
+    assert.equal(mergedMetrics.abstention_correctness, 1);
+    assert.ok(
+      mergedResults.every(
+        (result) =>
+          result.source === 'deterministic' &&
+          result.source_label === 'Deterministic' &&
+          result.evaluated === true,
+      ),
+    );
+    assert.equal(
+      fetchCalls.some((call) => call.type === 'llm'),
+      false,
+      'runBenchmark must not call Forge LLM',
+    );
     assert.equal(
       JSON.stringify(Array.from(kvStore.entries()).sort()),
       snapshotBefore,
@@ -737,7 +655,7 @@ test('Sentinel resolver handlers work through the real Forge callback envelope',
   await t.test('resetDemoData clears the ledger and clears run/proposal state', async () => {
     const reset = await invoke('resetDemoData');
     assert.equal(reset.status, 'SUCCESS');
-    assert.ok(reset.cleared >= 9);
+    assert.equal(reset.cleared, 6);
 
     const ledger = await invoke('getLedger');
     assert.equal(ledger.status, 'SUCCESS');

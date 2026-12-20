@@ -7,7 +7,7 @@
 ## Real (Production-Grade, Tested in Isolation)
 
 ### Pure Functions (No Forge Runtime Required)
-All tested with `node:test` — 158 tests pass.
+All tested with `node:test` — 146 tests pass.
 
 | Module | Function | Real? | Evidence |
 |--------|----------|-------|----------|
@@ -17,7 +17,7 @@ All tested with `node:test` — 158 tests pass.
 | `benchmark.js` | `validateBenchmarkScenario` | ✅ | Validates ground truth structure |
 | `benchmark.js` | `scoreBenchmarkHypotheses` | ✅ | Uses same `calculateConfidence` as production |
 | `benchmark.js` | `evaluateScenario` | ✅ | Top-1, Top-3, abstention rules |
-| `benchmark.js` | `summarizeBenchmarkResults` | ✅ | Excludes `evaluated: false` (mock fallbacks) |
+| `benchmark.js` | `summarizeBenchmarkResults` | ✅ | Excludes `evaluated: false` (legacy fallbacks) |
 | `benchmark.js` | `updateBenchmarkTallies` | ✅ | Per-scenario running tallies |
 | `postmortem.js` | `buildPostmortem` | ✅ | 6 sections from stored data only |
 | `confluenceFormat.js` | `markdownToStorageFormat` | ✅ | 17 conversion tests |
@@ -27,14 +27,14 @@ All tested with `node:test` — 158 tests pass.
 | `runStore.js` | `createStoredRun`, `isStoredRun` | ✅ | Versioned shape validation |
 | `auditLog.js` | `createAuditRecord` | ✅ | Append-only with FAIL_IF_EXISTS |
 | `remediation.js` | `buildProposal` | ✅ | From ranked hypotheses |
-| `llmParser.js` | `parseHypothesesResponse` | ✅ | JSON salvage, citation validation |
+| `deterministicHypotheses.js` | `generateDeterministicHypotheses` | ✅ | Cluster rules, no network, no model calls |
 
 ### Resolver Logic (Code Complete, Requires Forge Runtime)
 | Resolver | Real? | Notes |
 |----------|-------|-------|
 | `loadDemoScenario` | ✅ | Deterministic IDs, overwrites not duplicates |
 | `getLedger` | ✅ | Returns all facts + missing count |
-| `generateHypotheses` | ✅ | LLM + fallback, scores against full ledger |
+| `generateHypotheses` | ✅ | Deterministic cluster rules, scores against full ledger, no model calls |
 | `getProposal` | ✅ | Reads stored run only, no re-generation |
 | `recordDecision` | ✅ | Append-only audit with KVS `FAIL_IF_EXISTS` |
 | `getAuditLog` | ✅ | Full audit index order |
@@ -76,30 +76,31 @@ All tested with `node:test` — 158 tests pass.
 
 > These 6 facts are **deterministic** — same IDs, same weights, same timestamps every load. They exist only to demonstrate the pipeline end-to-end without external dependencies.
 
-### Mock LLM (`src/mockLLM.js`)
+### Demo Hypotheses (`src/demoHypotheses.js`)
 ```javascript
-// Returns exactly 3 hypotheses, never changes:
+// Returns exactly 3 hypotheses for the seeded demo fixture:
 1. "Root cause: deploy v2.14.0" → cites root + Jira (strong)
 2. "Decoy: search deploy v5.2.1" → cites decoy (weak)
 3. "Hallucination" → cites fact_does_not_exist_999 (blocked)
 ```
-- Used when Forge LLM unavailable, times out, or returns invalid JSON
-- **Never used in production scoring** — only for hypothesis text generation
-- Scoring always runs against real ledger via `calculateConfidence`
+- Selected by `src/deterministicHypotheses.js` only when the ledger contains the seeded demo fixture
+- **Fixed demo output** so the hallucination guard and ranking can be demonstrated repeatably
+- For every non-demo ledger (including imported issues/runbooks and benchmark scenarios), the deterministic generator derives cluster-grounded hypotheses from the actual ledger facts
+- No model calls and no Forge LLM credits are consumed in either path
 
 ### Benchmark Scenarios (`src/fixtures.js` → `buildBenchmarkScenarios()`)
 | Scenario ID | Type | Ground Truth | Purpose |
 |-------------|------|--------------|---------|
-| `cause-deploy-root` | cause | `[fact_deploy_root_001]` | True positive |
-| `cause-deploy-decoy` | cause | `[fact_deploy_decoy_001]` | Decoy trap |
-| `cause-jira-change` | cause | `[fact_jira_change_001]` | Jira as cause |
-| `cause-multi-cluster` | cause | `[fact_deploy_root_001, fact_runbook_step_001]` | Multi-cluster |
-| `abstain-no-evidence` | abstain | `abstain: true` | Correct abstention |
+| `bench_clear` | cause | `bench_clear_deploy` | Single-cluster positive |
+| `bench_decoy` | cause | `bench_decoy_true_deploy` | Decoy trap |
+| `bench_remediation` | cause | `bench_remediation_true_deploy` | Remediation bait |
+| `bench_rollback_trap` | cause | `bench_rollback_trap_true_deploy` | Rollback close to alert |
+| `bench_weak` | abstain | `abstain: true` | Correct abstention on weak evidence |
 
 - **5 scenarios, authored by developer** — not generated
 - Run via `runBenchmark` resolver → **never reads/writes production KVS**
 - Results labelled `synthetic: true` in MCP/Rovo tools
-- Mock fallback runs → `evaluated: false` → excluded from accuracy
+- Legacy fallback results → `evaluated: false` → excluded from accuracy
 
 ### Rovo/MCP Tool Responses
 | Tool | `synthetic` Flag | Notes |
@@ -115,7 +116,7 @@ All tested with `node:test` — 158 tests pass.
 ┌────────────────────────────────────────────────────────────────┐
 │                    PRODUCTION CODE PATH                        │
 ├────────────────────────────────────────────────────────────────┤
-│  Jira/Confluence APIs → Facts → LLM (optional)                │
+│  Jira/Confluence APIs → Facts → Deterministic Rules        │
 │       ↓                    ↓            ↓                      │
 │  KVS (ledger) ← Scoring (pure JS) ← Hypotheses               │
 │       ↓                    ↓            ↓                      │
@@ -129,7 +130,7 @@ All tested with `node:test` — 158 tests pass.
 ┌────────────────────────────────────────────────────────────────┐
 │                    SYNTHETIC EVALUATION PATH                   │
 ├────────────────────────────────────────────────────────────────┤
-│  buildBenchmarkScenarios() → Mock/LLM Generator               │
+│  buildBenchmarkScenarios() → Deterministic Rules Generator    │
 │       ↓                                                        │
 │  Same scoring (calculateConfidence) → Results                 │
 │       ↓                                                        │
@@ -144,16 +145,16 @@ All tested with `node:test` — 158 tests pass.
 | Claim | Verified By |
 |-------|-------------|
 | Scoring algorithm is deterministic | `npm test` (74 scoring tests) |
-| Benchmark harness excludes mock fallbacks | `test/benchmark.test.js` (21 tests) |
+| Benchmark harness excludes legacy fallbacks | `test/benchmark.test.js` |
 | Postmortem built from stored data only | `test/postmortem.test.js` (10 tests) |
 | Confluence format conversion correct | `test/confluenceFormat.test.js` (22 tests) |
 | Import never overwrites existing facts | `test/import.test.js` (14 tests) |
 | MCP tools return `synthetic: true` | `test/mcpTools.test.js` (14 tests) |
 | Resolver empty states return SUCCESS/ERROR | `test/resolverEmptyStates.test.js` (16 tests) |
-| Live Forge LLM integration | **VERIFIED** — deployed app generated 3 hypotheses with `claude-sonnet-4-6` |
+| Deterministic hypothesis engine and zero model calls | **VERIFIED IN TESTS + DEPLOYED v7.2.0** — resolver runtime fails on any `llm` fetch; 5/5 benchmark scenarios pass; live browser recheck pending |
 | Live Jira/Confluence import | **UNVERIFIED** — mocked runtime tests pass; live permissions/site check pending |
 | Live Confluence publish | **UNVERIFIED** — mocked runtime tests pass; live writable space check pending |
-| Rovo agent behavior with live LLM | **CODE + LINT VERIFIED; LIVE UNVERIFIED** — requires Rovo enablement and selecting the Sentinel agent |
+| Rovo agent behavior | **CODE + LINT VERIFIED; LIVE UNVERIFIED** — requires Rovo enablement and selecting the Sentinel agent |
 | MCP server external client connection | **CODE + LINT VERIFIED; LIVE UNVERIFIED** — requires admin enablement |
 
 ---

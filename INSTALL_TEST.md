@@ -8,9 +8,9 @@
 
 | Step | Command | Expected |
 |------|---------|----------|
-| 1.1  | `npm test` | 158 tests pass, 0 fail |
+| 1.1  | `npm test` | 146 tests pass, 0 fail |
 | 1.2  | `npm run lint` | Exit 0 |
-| 1.3  | `node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js` | No syntax errors |
+| 1.3  | `node --check src/index.js src/benchmark.js src/fixtures.js src/deterministicHypotheses.js src/demoHypotheses.js src/postmortem.js src/confluenceFormat.js` | No syntax errors |
 | 1.4  | `git diff --check` | No whitespace errors |
 
 ---
@@ -23,7 +23,7 @@
 |---|--------|---------------------------|----------|
 | 2.1 | Open app | — | Shows onboarding message: "Welcome to Sentinel… Click Load demo scenario" |
 | 2.2 | Click **Load demo scenario** | `loadDemoScenario` → `SUCCESS`, `count: 6` | Facts table populates (6 facts) |
-| 2.3 | Click **Run Hypothesis Engine** | `generateHypotheses` → `SUCCESS`, `count: 3` | Hypotheses table shows 3 scored hypotheses |
+| 2.3 | Click **Run Hypothesis Engine** | `generateHypotheses` → `SUCCESS`, `source: "deterministic"`, `count: 3` | Hypotheses table shows 3 scored hypotheses with source "Deterministic" |
 | 2.4 | Click **Get Remediation Proposal** | `getProposal` → `SUCCESS`, `proposal: {...}` | Proposal card renders with action/target/confidence |
 | 2.5 | Click **Approve** | `recordDecision` → `SUCCESS`, `audit_id` | Audit log shows 1 entry |
 | 2.6 | Click **Generate Postmortem** | `getPostmortem` → `SUCCESS`, `available: true` | Markdown displays in Postmortem tab |
@@ -42,7 +42,7 @@ Each resolver must return a structured `SUCCESS` or `ERROR` (never throw) when i
 | Resolver | Empty Dependency | Expected Behavior | Test |
 |----------|------------------|-------------------|------|
 | `getLedger` | No index | `SUCCESS`, `facts: [], count: 0` | `test/resolverEmptyStates.test.js` |
-| `generateHypotheses` | No facts | `SUCCESS`, `hypotheses: [], count: 0` (or mock fallback with 0 facts) | `test/resolverEmptyStates.test.js` |
+| `generateHypotheses` | No facts | `SUCCESS`, one insufficient-evidence hypothesis with confidence 0 (`source: "deterministic"`) | `test/resolverEmptyStates.test.js`, `test/deterministicHypotheses.test.js` |
 | `getProposal` | No stored run | `SUCCESS`, `proposal: null, needs_run: true, reason: "Run the Hypothesis Engine first"` | `test/resolverEmptyStates.test.js` |
 | `getAuditLog` | No audit index | `SUCCESS`, `audits: [], count: 0` | `test/resolverEmptyStates.test.js` |
 | `getPostmortem` | No stored run | `SUCCESS`, `available: false, reason: "No scored run available"` | `test/resolverEmptyStates.test.js` |
@@ -55,16 +55,16 @@ Each resolver must return a structured `SUCCESS` or `ERROR` (never throw) when i
 
 ---
 
-## 4. LLM Failure — Fallback Path
+## 4. Deterministic Engine — No Model Calls
 
-| # | Simulated Failure | Expected Resolver Response | Test |
-|---|-------------------|---------------------------|------|
-| 4.1 | Forge LLM unavailable (network error) | `generateHypotheses` → `SUCCESS`, `fallback_used: true`, `source: "mock"`, 5 mock hypotheses | `test/llmRun.test.js` |
-| 4.2 | Forge LLM returns malformed JSON | Same as 4.1 | `test/llmParser.test.js` |
-| 4.3 | Forge LLM times out (>25s) | Same as 4.1 (resolver catches and falls back) | `test/llmRun.test.js` |
-| 4.4 | Benchmark LLM call fails | `runBenchmark` marks scenario `evaluated: false`, `not_evaluated_count++`, excluded from accuracy | `test/benchmark.test.js` |
+| # | Check | Expected Resolver Response | Test |
+|---|-------|---------------------------|------|
+| 4.1 | No external model calls | `generateHypotheses` → `source: "deterministic"`, `model: "deterministic-rules-v1"`, `fallback_used: false`; runtime test fails if any `llm` fetch is attempted | `test/resolverRuntime.test.js` |
+| 4.2 | Benchmark on deterministic generator | `runBenchmark` evaluates all 5 synthetic scenarios, `passed_count: 5`, `top1_accuracy: 1`, `source: "deterministic"` | `test/resolverRuntime.test.js`, `test/deterministicHypotheses.test.js` |
+| 4.3 | Legacy fallback result shape | Result marked `source: "mock"` / `fallback_used: true` is shown as not evaluated and excluded from accuracy | `test/benchmark.test.js` |
+| 4.4 | Generator error | Scenario recorded as evaluated failure (`source: "error"`), not a valid abstention | `test/benchmark.test.js` |
 
-**Note:** The app never requires a working LLM to function. The deterministic mock is the safety net.
+**Note:** The app makes no model calls and has no `llm` module or `@forge/llm` dependency, so it consumes no Forge LLM credits. The deterministic rules engine is the only hypothesis generator.
 
 ---
 
@@ -73,7 +73,7 @@ Each resolver must return a structured `SUCCESS` or `ERROR` (never throw) when i
 | Feature | Requires Atlassian Account? | Requires Seeded Jira Data? | Verification |
 |---------|----------------------------|----------------------------|--------------|
 | Demo scenario | No | No | ✅ Load works on empty site |
-| Hypothesis engine | No (mock fallback) | No | ✅ Mock hypotheses generated |
+| Hypothesis engine | No (deterministic rules) | No | ✅ Deterministic hypotheses generated, zero model calls |
 | Remediation proposal | No | No | ✅ Derived from hypotheses |
 | Audit log | No | No | ✅ Empty by default |
 | Postmortem | No | No | ✅ Built from stored data |
@@ -95,7 +95,7 @@ Each resolver must return a structured `SUCCESS` or `ERROR` (never throw) when i
 | No `kvs.get/set/delete` in `runBenchmark` path | Code review |
 | No `api.asUser().requestJira/Confluence` in benchmark | Code review |
 | Synthetic scenarios explicitly labelled `synthetic: true` | `findSimilarIncidents` returns `synthetic: true` |
-| Mock fallback scenarios excluded from accuracy | `summarizeBenchmarkResults` ignores `evaluated: false` |
+| Legacy fallback scenarios excluded from accuracy | `summarizeBenchmarkResults` ignores `evaluated: false` |
 
 ---
 
@@ -111,7 +111,9 @@ Each resolver must return a structured `SUCCESS` or `ERROR` (never throw) when i
 - `runBenchmark` → synthetic only, never reads/writes KVS
 - `publishPostmortemToConfluence` without postmortem → structured `ERROR`
 
-`test/resolverRuntime.test.js` additionally drives the real `src/index.js` with mocked Forge runtime/fetch, including exported `getIncidentContext` and `findSimilarIncidents` action handlers.
+`test/resolverRuntime.test.js` additionally drives the real `src/index.js` with mocked Forge runtime/fetch, rejects any attempted `llm` fetch, verifies deterministic source on Hypothesis Engine and all 5 benchmark scenarios, and covers exported `getIncidentContext` and `findSimilarIncidents` action handlers.
+
+`test/deterministicHypotheses.test.js` covers the seeded demo fixture, all five benchmark scenarios (5/5 pass, abstention on weak evidence), imported-ledger cluster grounding, remediation exclusion, blocked fact IDs, and empty causal evidence.
 
 ---
 

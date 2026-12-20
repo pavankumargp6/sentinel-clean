@@ -1,19 +1,23 @@
 /**
- * Deterministic fallback for the optional Forge LLM hypothesis generator.
+ * Deterministic demo-fixture hypotheses.
  *
- * There is no network call here. The three hypotheses are fixed so the scoring
- * pipeline and the hallucination guard can be tested repeatably, and so the UI
- * still has useful output when the model is unavailable.
+ * There is no network call here. The three hypotheses are fixed so the seeded
+ * demo scenario, scoring pipeline, and hallucination guard can be tested and
+ * demonstrated repeatably. The deterministic engine in
+ * `src/deterministicHypotheses.js` uses these for the demo fixture and derives
+ * cluster-grounded hypotheses from ledger facts for every other case.
  *
- * The citations deliberately use the same conventions as the prompt: the alert
- * is context, a decoy deploy is cited as a contradiction where it weakens a
- * hypothesis, and irrelevant facts are omitted.
+ * The citations deliberately use the same conventions as a grounded
+ * generator: the alert is context, a decoy deploy is cited as a contradiction
+ * where it weakens a hypothesis, and irrelevant facts are omitted. The third
+ * hypothesis deliberately cites a nonexistent fact ID so the hallucination
+ * guard is observable in the demo.
  *
  * @typedef {import('./ledger.js').Fact} Fact
  *
  * @param {Fact[]} filteredFacts - Facts that survived the Causal Inversion
- *   Guard. The mock accepts this context to mirror the model boundary, but its
- *   output is deliberately fixed so tests stay deterministic.
+ *   Guard. The demo fixture accepts this context to mirror the generation
+ *   boundary, but its output is deliberately fixed so tests stay deterministic.
  * @returns {{
  *   hypothesis_id: string,
  *   summary: string,
@@ -22,12 +26,12 @@
  *     fact_id: string,
  *     stance: 'supports'|'contradicts',
  *   }[],
- * }[]} Exactly three mock hypotheses.
+ * }[]} Exactly three seeded demo hypotheses.
  */
-export function generateMockHypotheses(filteredFacts) {
+export function generateDemoHypotheses(filteredFacts) {
   if (!Array.isArray(filteredFacts)) {
     throw new TypeError(
-      'generateMockHypotheses expects an array of filtered facts.',
+      'generateDemoHypotheses expects an array of filtered facts.',
     );
   }
 

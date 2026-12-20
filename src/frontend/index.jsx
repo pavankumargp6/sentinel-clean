@@ -354,8 +354,7 @@ function benchmarkRows(results, tallies) {
 
   return results.map((result, index) => {
     const evaluated = result.evaluated !== false;
-    const sourceLabel =
-      result.source_label || (result.source === 'mock' ? 'Mock fallback' : 'LLM');
+    const sourceLabel = benchmarkSourceLabel(result);
 
     return {
       key: `benchmark:${result.scenario_id ?? index}`,
@@ -410,22 +409,31 @@ function mergeBenchmarkResults(existing, incoming) {
   return Array.from(byScenario.values());
 }
 
+function benchmarkSourceLabel(result) {
+  if (result && typeof result.source_label === 'string' && result.source_label) {
+    return result.source_label;
+  }
+  if (result && result.source === 'error') {
+    return 'Error';
+  }
+  return 'Deterministic';
+}
+
 function sourceLabel(run) {
   if (!run) {
     return null;
   }
-  return run.fallback_used || run.source === 'mock' ? 'Mock (fallback)' : 'LLM';
+  if (run.source === 'deterministic') {
+    return 'deterministic rules';
+  }
+  return 'the stored legacy run';
 }
 
-function SourceBadge({ source, fallback }) {
-  if (fallback) {
-    return <Lozenge appearance="warning">Mock (fallback)</Lozenge>;
+function SourceBadge({ source }) {
+  if (source === 'deterministic') {
+    return <Lozenge appearance="success">Deterministic</Lozenge>;
   }
-  return source === 'llm' ? (
-    <Lozenge appearance="success">LLM</Lozenge>
-  ) : (
-    <Lozenge appearance="default">Mock</Lozenge>
-  );
+  return <Lozenge appearance="default">Legacy run</Lozenge>;
 }
 
 function FactSourceBadge({ sourceSystem }) {
@@ -763,22 +771,16 @@ const App = () => {
       }
 
       const run = {
-        source: result.source === 'llm' ? 'llm' : 'mock',
+        source:
+          result.source === 'deterministic' ? 'deterministic' : 'legacy',
         model: typeof result.model === 'string' ? result.model : null,
-        fallback_used: Boolean(result.fallback_used),
-        fallback_reason:
-          typeof result.fallback_reason === 'string'
-            ? result.fallback_reason
-            : null,
       };
 
       setHypotheses(result.hypotheses);
       setEngineRun(run);
       setMessage({
-        appearance: run.fallback_used ? 'warning' : 'success',
-        title: run.fallback_used
-          ? 'Hypotheses scored with fallback'
-          : 'Hypotheses scored',
+        appearance: 'success',
+        title: 'Hypotheses scored',
         text: `Scored ${result.hypotheses.length} hypotheses with ${sourceLabel(
           run,
         )}.`,
@@ -1017,7 +1019,7 @@ const App = () => {
 
       const notEvaluatedNote =
         metrics.not_evaluated_count > 0
-          ? ` ${metrics.not_evaluated_count} scenario(s) were not evaluated because the LLM fell back to the deterministic mock.`
+          ? ` ${metrics.not_evaluated_count} scenario(s) were not evaluated because they came from a legacy fallback result.`
           : '';
       setMessage({
         appearance: finished
@@ -1065,9 +1067,10 @@ const App = () => {
         {showOnboarding && (
           <SectionMessage appearance="information" title="Welcome to Sentinel">
             <Text>
-              This app demonstrates incident analysis with a fact-ledger, deterministic scoring,
-              and optional Forge LLM. To get started, click <Strong>Load demo scenario</Strong>
-              below. It will populate the ledger with deterministic facts for a checkout incident.
+              This app demonstrates evidence-first incident analysis with a fact-ledger,
+              deterministic scoring, and a deterministic hypothesis engine. No external model
+              API is called. To get started, click <Strong>Load demo scenario</Strong> below.
+              It will populate the ledger with deterministic facts for a checkout incident.
             </Text>
             <Text>
               After loading, use the tabs to explore: <Strong>Evidence</Strong> (facts),
@@ -1222,8 +1225,8 @@ const App = () => {
               <Box>
                 <Strong>How Sentinel Scores</Strong>
                 <Text>
-                  Sentinel uses a deterministic, transparent scoring algorithm. No model is involved
-                  in scoring — the LLM only generates hypothesis text. The rules:
+                  Sentinel uses deterministic, transparent rules end to end. No model is involved
+                  in generating hypothesis text or scoring it. The rules:
                 </Text>
                 <Stack space="space.100">
                   <Text>• <Strong>Evidence clusters:</Strong> Each fact belongs to a cluster (e.g., a deploy, a Jira ticket). Multiple facts in the same cluster count once (noisy-OR).</Text>
@@ -1234,7 +1237,7 @@ const App = () => {
                   <Text>• <Strong>Confidence:</Strong> confidence = support × (1 − contradiction) — bounded [0, 1].</Text>
                   <Text>• <Strong>Insufficient evidence:</Strong> Support &lt; 0.2 → hypothesis marked "Insufficient Evidence" (abstains).</Text>
                   <Text>• <Strong>Ranking:</Strong> Confidence ↓, then corroboration count ↓, then causal cluster count ↓.</Text>
-                  <Text>• <Strong>Benchmark:</Strong> 5 synthetic scenarios with known ground truth. Mock fallback runs are excluded from accuracy.</Text>
+                  <Text>• <Strong>Benchmark:</Strong> 5 synthetic scenarios with known ground truth. Every scenario is evaluated with the same deterministic generator.</Text>
                 </Stack>
               </Box>
             </Stack>
@@ -1272,10 +1275,11 @@ const App = () => {
               <Box>
                 <Strong>Hypothesis Engine</Strong>
                 <Text>
-                  Generates hypotheses with Forge LLM when available, then scores them
-                  deterministically against the ledger. If the model is unavailable or
-                  returns unusable JSON, this run falls back to the deterministic mock.
-                  Citations to facts that do not exist are rejected as hallucinations.
+                  Builds candidate hypotheses from ledger evidence clusters with deterministic
+                  rules (no external LLM call), then scores them against the ledger. The seeded
+                  demo uses three fixed fixture hypotheses, including one with a nonexistent fact
+                  ID so the hallucination guard is visible. Citations to nonexistent facts or
+                  remediation actions are rejected.
                 </Text>
                 <Inline space="space.200">
                   <Button
@@ -1290,22 +1294,11 @@ const App = () => {
                 {engineRun && (
                   <Inline space="space.200" alignBlock="center">
                     <Text>Source:</Text>
-                    <SourceBadge source={engineRun.source} fallback={engineRun.fallback_used} />
-                    {engineRun.source === 'llm' && engineRun.model && (
+                    <SourceBadge source={engineRun.source} />
+                    {engineRun.source === 'deterministic' && engineRun.model && (
                       <Text color="color.text.subtle">({engineRun.model})</Text>
                     )}
                   </Inline>
-                )}
-                {engineRun && engineRun.fallback_used && (
-                  <SectionMessage appearance="warning" title="LLM fallback used">
-                    <Text>
-                      {`This run used the deterministic mock instead of Forge LLM.${
-                        engineRun.fallback_reason
-                          ? ` Reason: ${engineRun.fallback_reason}`
-                          : ''
-                      }`}
-                    </Text>
-                  </SectionMessage>
                 )}
               </Box>
               <DynamicTable
@@ -1381,16 +1374,11 @@ const App = () => {
                     </Inline>
                     <Inline space="space.300" alignBlock="center">
                       <Text>
-                        Run source: <SourceBadge source={proposalRun.source} fallback={proposalRun.fallback_used} />
-                        {proposalRun.source === 'llm' && proposalRun.model && (
+                        Run source: <SourceBadge source={proposalRun.source} />
+                        {proposalRun.source === 'deterministic' && proposalRun.model && (
                           <Text color="color.text.subtle">({proposalRun.model})</Text>
                         )}
                       </Text>
-                      {proposalRun.fallback_used && (
-                        <Text color="color.text.subtle">
-                          Fallback reason: {proposalRun.fallback_reason || 'unknown'}
-                        </Text>
-                      )}
                     </Inline>
                     {proposalRun.run_created_at && (
                       <Text color="color.text.subtle">Run scored at: {proposalRun.run_created_at}</Text>
@@ -1599,9 +1587,9 @@ const App = () => {
                   Runs five synthetic scenarios authored by the developer and compares
                   the predicted cause with the known ground truth. These are evaluation
                   scenarios, not production incidents, and benchmark runs never write to
-                  the ledger, proposal store, or audit log. A scenario that falls back to
-                  the deterministic mock is shown as not evaluated and excluded from
-                  accuracy.
+                  the ledger, proposal store, or audit log. The same deterministic
+                  generator used in production evaluates each scenario with no external
+                  model call.
                 </Text>
                 <Inline space="space.200">
                   <Button
@@ -1649,7 +1637,7 @@ const App = () => {
                     </Inline>
                     {benchmarkMetrics.not_evaluated_count > 0 && (
                       <Text color="color.text.subtle">
-                        Not evaluated (mock fallback): {benchmarkMetrics.not_evaluated_count}
+                        Not evaluated (legacy fallback): {benchmarkMetrics.not_evaluated_count}
                       </Text>
                     )}
                     <Inline space="space.400" shouldWrap>

@@ -188,7 +188,8 @@ test('all five scenarios pass with a stubbed generator', async () => {
     (scenario) => scenario.scenario_id === 'bench_rollback_trap',
   );
   assert.equal(rollbackTrap.evaluated, true);
-  assert.equal(rollbackTrap.source_label, 'LLM');
+  assert.equal(rollbackTrap.source, 'deterministic');
+  assert.equal(rollbackTrap.source_label, 'Deterministic');
   assert.equal(rollbackTrap.passed, true);
 
   const weak = result.results.find(
@@ -239,8 +240,8 @@ test('mock-fallback scenarios are not evaluated and excluded from accuracy', asy
   assert.match(clearResult.not_evaluated_reason, /test timeout/);
 
   assert.equal(decoyResult.evaluated, true);
-  assert.equal(decoyResult.source, 'llm');
-  assert.equal(decoyResult.source_label, 'LLM');
+  assert.equal(decoyResult.source, 'deterministic');
+  assert.equal(decoyResult.source_label, 'Deterministic');
 
   assert.equal(result.metrics.scenario_count, 2);
   assert.equal(result.metrics.evaluated_scenario_count, 1);
@@ -506,7 +507,8 @@ test('a generator error is recorded as a failure, not thrown', async () => {
   assert.equal(result.results.length, 2);
   assert.equal(result.results[0].error, 'model unavailable');
   assert.equal(result.results[0].evaluated, true);
-  assert.equal(result.results[0].source_label, 'LLM');
+  assert.equal(result.results[0].source, 'error');
+  assert.equal(result.results[0].source_label, 'Error');
   assert.equal(result.results[0].passed, false);
   assert.equal(result.results[1].passed, false);
   assert.equal(result.results[1].abstained, false);

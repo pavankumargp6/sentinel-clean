@@ -12,7 +12,7 @@ cd ~/sentinel-clean
 # 1. Verify local checks pass
 npm test
 npm run lint
-node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
+node --check src/index.js src/benchmark.js src/fixtures.js src/deterministicHypotheses.js src/demoHypotheses.js src/postmortem.js src/confluenceFormat.js
 git diff --check
 
 # 2. Deploy to development environment

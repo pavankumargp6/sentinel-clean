@@ -65,8 +65,8 @@ Sentinel addresses this by enforcing **evidence-first incident analysis** with d
 ### Data Flow
 
 1. **Evidence Ingestion** — Facts loaded from demo fixtures, imported from Jira issues, or extracted from Confluence runbooks
-2. **Hypothesis Generation** — Forge LLM (Claude) generates candidate root causes; deterministic mock fallback when unavailable
-3. **Deterministic Scoring** — Pure-JS algorithm scores every hypothesis against the full ledger (no model involved)
+2. **Deterministic Hypothesis Engine** — Pure-JS rules group causal facts by evidence cluster and propose grounded candidate root causes; no external model call and no Forge LLM credits are used
+3. **Deterministic Scoring** — Pure-JS algorithm scores every hypothesis against the full ledger
 4. **Proposal & Decision** — Top hypothesis → human-executed remediation proposal → approve/reject recorded in append-only audit log
 5. **Postmortem Generation** — Markdown built from stored data only (no model call)
 6. **Publish** — Postmortem converted to Confluence Storage Format and created as a page
@@ -75,7 +75,7 @@ Sentinel addresses this by enforcing **evidence-first incident analysis** with d
 
 ## How Scoring Works (Deterministic, Transparent)
 
-The LLM **only generates hypothesis text**. All scoring is pure JavaScript with explicit rules:
+The hypothesis generator **only proposes candidate text and citations**. All scoring is pure JavaScript with explicit rules:
 
 ### Evidence Clusters
 - Each fact belongs to a `cluster` (e.g., `change-checkout-v2.14.0`)
@@ -119,7 +119,7 @@ confidence = clamp(support × (1 − contradiction), 0, 1)
 ### Benchmark Evaluation
 - **Cause scenario passes** if rank-1 hypothesis cites a ground-truth cause fact ID (causal, supports)
 - **Abstain scenario passes** if no hypothesis clears confidence ≥ 0.5
-- **Mock fallback scenarios** → `evaluated: false`, excluded from accuracy
+- **Legacy fallback scenarios** → `evaluated: false`, excluded from accuracy (current production runs always use deterministic rules)
 - **Generator errors** → evaluated failure, not valid abstention
 
 ---
@@ -138,9 +138,9 @@ cd sentinel-clean
 npm install
 
 # Local verification (no Forge CLI auth needed)
-npm test              # 158 tests pass
+npm test              # 146 tests pass
 npm run lint          # ESLint passes
-node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
+node --check src/index.js src/benchmark.js src/fixtures.js src/deterministicHypotheses.js src/demoHypotheses.js src/postmortem.js src/confluenceFormat.js
 git diff --check      # No whitespace errors
 
 # Forge deployment (requires auth)
@@ -168,7 +168,6 @@ forge install --upgrade
 | `jira:globalPage` | `sentinel-clean-global-page` | Main UI |
 | `function` | `resolver` | Main backend resolver handler (16 resolvers) |
 | `function` | `getIncidentContext`, `findSimilarIncidents` | Direct action handlers for Rovo/MCP |
-| `llm` | `sentinel-llm` | Forge LLM (Claude) |
 | `action` | `get-incident-context-action`, `find-similar-incidents-action` | Rovo/MCP tools |
 | `rovo:mcp` | `sentinel-mcp` | MCP server exposing tools |
 | `rovo:agent` | `sentinel-agent` | Custom Rovo agent "Sentinel" |
@@ -180,7 +179,7 @@ forge install --upgrade
 
 | Area | Limitation | Status |
 |------|------------|--------|
-| **Forge LLM** | Optional; deterministic mock fallback always available | ✅ Handled |
+| **Model Calls** | None — deterministic generator and scoring; no `llm` module or `@forge/llm` dependency | ✅ $0 LLM cost |
 | **KVS Limits** | 240 KiB per value, 25 MB total | ✅ Index validated on write |
 | **Resolver Timeout** | 25 seconds | ✅ Benchmark runs one scenario per invocation |
 | **Rovo/MCP** | Requires admin enablement in Forge Console | ⚠️ Manual step |
@@ -198,9 +197,9 @@ forge install --upgrade
 | Feature | Real (Production Data) | Synthetic (Demo/Evaluation) |
 |---------|------------------------|----------------------------|
 | **Fact Ledger** | Jira issues, Confluence runbook steps, Teamwork Graph | Demo fixtures (6 facts), benchmark scenarios (5×) |
-| **Hypotheses** | Forge LLM (Claude) when available | Deterministic mock (3 fixed hypotheses) |
+| **Hypotheses** | Deterministic cluster rules over Jira/Confluence/ledger facts | Fixed 3-hypothesis demo fixture + cluster-derived benchmark hypotheses |
 | **Scoring** | Pure JS algorithm — **always real** | Same algorithm on synthetic facts |
-| **Proposals** | Derived from top-scored hypothesis | Derived from mock hypotheses |
+| **Proposals** | Derived from top-scored hypothesis | Derived from the deterministic demo hypotheses |
 | **Audit Log** | Human decisions on real proposals | Human decisions on demo proposals |
 | **Postmortem** | Built from stored run/proposal/audits | Built from demo run/proposal/audits |
 | **Benchmark** | N/A — evaluation only | 5 developer-authored scenarios with known ground truth |
@@ -217,11 +216,11 @@ forge install --upgrade
 |------|--------|------------------|
 | **0:00–0:30** | **Open app** → shows onboarding message → click **Load demo scenario** | *First-run experience, empty-state handling* |
 | **0:30–1:00** | **Evidence tab** → 6 demo facts with source badges (Demo/Jira/Confluence) → click cluster links | *Fact-ledger, deterministic IDs, evidence clusters* |
-| **1:00–1:45** | **Hypotheses tab** → click **Run Hypothesis Engine** → scored hypotheses with confidence, evidence, status | *LLM + deterministic scoring, hallucination guard, remediation guard* |
+| **1:00–1:45** | **Hypotheses tab** → click **Run Hypothesis Engine** → scored hypotheses with confidence, evidence, status | *Deterministic cluster rules + scoring, hallucination guard, remediation guard* |
 | **1:45–2:30** | **Proposal tab** → click **Get Remediation Proposal** → shows rollback/restart with blast radius → **Approve** | *Proposal from top hypothesis, human-in-the-loop, blast radius* |
 | **2:30–3:00** | **Audit tab** → append-only decision with confidence, evidence, note | *Audit trail, accountability* |
 | **3:00–3:30** | **Postmortem tab** → click **Generate Postmortem** → Markdown with 6 sections → **Publish to Confluence** | *Postmortem from stored data only, Confluence Storage Format* |
-| **3:30–4:00** | **Benchmark tab** → click **Run Benchmark** → 5 synthetic scenarios, metrics (Top-1, Top-3, abstention) | *Synthetic eval, mock fallback exclusion, deterministic metrics* |
+| **3:30–4:00** | **Benchmark tab** → click **Run Benchmark** → 5 synthetic scenarios, metrics (Top-1, Top-3, abstention) | *Synthetic eval, same deterministic generator, deterministic metrics* |
 | **4:00–4:30** | **Incident tab** → **Import Jira Issues** (enter project key) → facts appear with "Jira" badge → **Import Confluence Runbook** → steps with "Confluence" badge | *Read-only import, source badges, no overwrites* |
 | **4:30–5:00** | **Rovo Agent** (if enabled) → Ask "What caused the checkout latency?" → Agent cites fact IDs, says "insufficient evidence" when unsure | *Rovo agent with tools, evidence-only answers, citation discipline* |
 
@@ -241,7 +240,7 @@ Sentinel is built entirely on **Forge UI Kit 2** and **Forge Functions** with th
 | **UI Kit 2** | `jira:globalPage` module with `Tabs`, `DynamicTable`, `Lozenge`, `SectionMessage`, `CodeBlock`, `TextArea`, `Button`, `Textfield`, `Label`, `Stack`, `Inline`, `Box` — no raw HTML elements in `src/frontend/index.jsx` |
 | **Forge Functions (Resolvers)** | All backend logic in `src/index.js` — 16 resolvers including `loadDemoScenario`, `generateHypotheses`, `getProposal`, `recordDecision`, `getPostmortem`, `runBenchmark`, `importJiraIssues`, `importConfluenceRunbook`, `getFactSourceCounts`, `publishPostmortemToConfluence`, `getIncidentContext`, `findSimilarIncidents`, `resetDemoData` |
 | **Forge KVS (`@forge/kvs`)** | Fact ledger (deterministic keys), index, stored run, proposal pointer, audit log — versioned index, orphan sweep, FAIL_IF_EXISTS for append-only |
-| **Forge LLM** | `llm` module with `claude` model — generates hypotheses; deterministic mock fallback in `src/mockLLM.js` when unavailable |
+| **Deterministic Hypothesis Engine** | `src/deterministicHypotheses.js` — groups causal ledger facts by evidence cluster, ranks clusters, and emits grounded candidates; demo fixture uses three fixed hypotheses. No `llm` module or `@forge/llm` dependency |
 | **Forge API (`@forge/api`)** | `api.asUser().requestJira()` for Jira Search, `api.asUser().requestConfluence()` for page read/create, `api.asUser().requestTeamworkGraph()` for GraphQL |
 | **Action Module** | `get-incident-context-action` and `find-similar-incidents-action` — read-only tools for Rovo/MCP, backed by exported `getIncidentContext` / `findSimilarIncidents` function handlers |
 | **Rovo MCP (`rovo:mcp`)** | Exposes the two actions as MCP tools for external clients; `app.rovo` metadata declares tag/description/keywords |
@@ -274,7 +273,7 @@ Sentinel targets **software engineering teams** running incident response in Jir
 | 2 | **Incident Tab** | Quick actions, Import Jira/Confluence forms, "How Sentinel Scores" panel |
 | 3 | **Evidence Tab** | 6 demo facts in `DynamicTable`, source badges (Demo/Jira/Confluence), cluster/environment columns |
 | 4 | **Hypotheses Tab** | Scored hypotheses, confidence lozenges (green/yellow/red), evidence citations with "Blocked: X hallucinated" |
-| 5 | **Hypotheses Tab (Mock Fallback)** | Warning banner: "This run used the deterministic mock instead of Forge LLM" |
+| 5 | **Hypotheses Tab (Source Badge)** | Source badge "Deterministic" with model `deterministic-rules-v1`, scored hypotheses, confidence lozenges |
 | 6 | **Proposal Tab** | Remediation card: action/target, confidence lozenge, blast radius table, instructions/diff code blocks |
 | 7 | **Proposal Decision** | Approve/Reject buttons, note textarea, success toast with audit ID |
 | 8 | **Audit Tab** | Append-only table: decision, decided_at, decided_by, confidence, evidence fact IDs, note |
@@ -295,7 +294,7 @@ Sentinel targets **software engineering teams** running incident response in Jir
 cd ~/sentinel-clean
 npm test
 npm run lint
-node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
+node --check src/index.js src/benchmark.js src/fixtures.js src/deterministicHypotheses.js src/demoHypotheses.js src/postmortem.js src/confluenceFormat.js
 git diff --check
 
 # 2. Deploy to development environment
@@ -331,9 +330,9 @@ forge install --upgrade --site <YOUR_SITE_URL> --product jira --environment deve
 | "MCP tools return summaries, not raw payloads" | **CODE + LINT VERIFIED; LIVE CLIENT UNVERIFIED** | `src/index.js` exported action handlers return the summary shapes; live Rovo MCP / third-party client connection not yet exercised |
 | "Confluence publish creates correctly formatted page" | **CODE + UNIT TESTS; LIVE UNVERIFIED** | `src/confluenceFormat.js` and resolver mock tests pass; live API call with a writable space not verified |
 | "Jira/Confluence import works with real data" | **CODE + MOCK TESTS; LIVE UNVERIFIED** | `test/import.test.js` and `test/resolverRuntime.test.js` mock product APIs; live permissions/pagination not verified |
-| "Benchmark accuracy on live LLM" | **LIVE DEMO PATH VERIFIED; SYNTHETIC FIXTURES ONLY** | Seen 5/5 benchmark pass with Forge LLM in the deployed app; fixtures are developer-authored synthetic scenarios |
+| "Benchmark accuracy" | **SYNTHETIC FIXTURES ONLY; RESOLVER TESTS PASS 5/5** | Five developer-authored synthetic scenarios pass with the deterministic generator; fixtures are not production incidents |
 | "Data isolation between sites" | **BY DESIGN** | Forge KVS is per-installation; not empirically tested on two sites |
-| "Runs on Atlassian eligibility preserved" | **VERIFIED** | `forge eligibility` reports v7.1.0 eligible for Runs on Atlassian |
+| "Runs on Atlassian eligibility preserved" | **VERIFIED** | `forge lint` reports no issues and `forge eligibility` reports v7.2.0 eligible for Runs on Atlassian |
 
 > All **UNVERIFIED** items are explicitly marked in `VERIFICATION.md` and `INSTALL_TEST.md §8` requiring a second Atlassian site for manual verification.
 

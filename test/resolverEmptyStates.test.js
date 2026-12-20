@@ -104,7 +104,7 @@ async function getLedgerLogic() {
 
 // --- generateHypotheses resolver logic (empty ledger path) ---
 import { applyCausalInversionGuard } from '../src/scoring.js';
-import { generateMockHypotheses } from '../src/mockLLM.js';
+import { generateDemoHypotheses } from '../src/demoHypotheses.js';
 
 async function generateHypothesesLogic() {
   try {
@@ -113,8 +113,8 @@ async function generateHypothesesLogic() {
     const blockedFactIds = facts
       .filter((fact) => fact.fact_type === 'remediation_action')
       .map((fact) => fact.fact_id);
-    // generateMockHypotheses returns an array of hypotheses directly
-    const generatedHypotheses = generateMockHypotheses(filteredFacts, blockedFactIds);
+    // generateDemoHypotheses returns an array of hypotheses directly
+    const generatedHypotheses = generateDemoHypotheses(filteredFacts, blockedFactIds);
 
     const scoredHypotheses = generatedHypotheses.map((hypothesis) => {
       // Simplified scoring for test - just check it doesn't crash
@@ -301,7 +301,7 @@ async function runBenchmarkLogic(payload = {}) {
 
     // Use mock generator for test (no real LLM)
     const generate = async (scenario) => {
-      const hypotheses = generateMockHypotheses(scenario.facts, []);
+      const hypotheses = generateDemoHypotheses(scenario.facts, []);
       return { hypotheses, source: 'mock', model: 'mock-fallback', fallback_used: true };
     };
 
@@ -429,9 +429,10 @@ describe('Resolver Empty State Guards', () => {
   });
 
   describe('generateHypotheses', () => {
-    it('returns SUCCESS with hypotheses when ledger is empty (mock fallback)', async () => {
+    it('returns SUCCESS with hypotheses when ledger is empty (deterministic rules)', async () => {
       const result = await generateHypothesesLogic();
-      // With empty facts, mockLLM returns mock fallback hypotheses
+      // With no causal facts, the deterministic generator returns an
+      // insufficient-evidence hypothesis that abstains.
       assert.equal(result.status, 'SUCCESS');
       assert.ok(Array.isArray(result.hypotheses));
       assert.ok(typeof result.count === 'number');
