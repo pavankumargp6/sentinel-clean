@@ -2,7 +2,7 @@
  * Sentinel last-run store: one scored run, one source of truth for proposals.
  *
  * This module is pure. The resolver writes the returned object to one KVS key,
- * and getProposal reads it instead of calling the model again. That prevents
+ * and getProposal reads it instead of rebuilding hypotheses. That prevents
  * the approval card from disagreeing with the hypothesis table the user just
  * saw.
  *
@@ -15,7 +15,7 @@ export const LAST_RUN_KEY = 'sentinel:last_run';
 export const LAST_RUN_VERSION = 1;
 export const LAST_PROPOSAL_KEY = 'sentinel:last_proposal';
 export const LAST_PROPOSAL_VERSION = 1;
-export const RUN_SOURCES = Object.freeze(['llm', 'mock']);
+export const RUN_SOURCES = Object.freeze(['llm', 'mock', 'deterministic']);
 
 /**
  * Builds the pointer to the latest stored proposal.
@@ -71,7 +71,7 @@ export function isProposalPointer(value) {
  *
  * @param {object} params
  * @param {object[]} params.hypotheses - Scored, ranked hypotheses.
- * @param {'llm'|'mock'} params.source
+ * @param {'llm'|'mock'|'deterministic'} params.source
  * @param {string} params.model
  * @param {boolean} [params.fallback_used]
  * @param {string|null} [params.fallback_reason]

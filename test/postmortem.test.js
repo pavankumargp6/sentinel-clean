@@ -7,7 +7,7 @@ import {
   calculateConfidence,
   rankHypotheses,
 } from '../src/scoring.js';
-import { generateMockHypotheses } from '../src/mockLLM.js';
+import { generateDemoHypotheses } from '../src/demoHypotheses.js';
 import {
   createStoredRun,
   proposalFromStoredRun,
@@ -33,7 +33,7 @@ function citationIds(citations) {
 
 function scoredDemoRun() {
   const facts = buildDemoScenario(FIXED_NOW);
-  const raw = generateMockHypotheses(applyCausalInversionGuard(facts));
+  const raw = generateDemoHypotheses(applyCausalInversionGuard(facts));
   const scored = raw.map((hypothesis) => {
     const result = calculateConfidence(hypothesis, facts);
     return {

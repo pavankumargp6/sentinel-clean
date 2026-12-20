@@ -30,6 +30,7 @@ import {
 const TABLE_HEAD = {
   cells: [
     { key: 'type', content: 'Type', isSortable: true },
+    { key: 'source', content: 'Provenance' },
     { key: 'summary', content: 'Summary', isSortable: true, shouldTruncate: true },
     { key: 'weight', content: 'Weight', isSortable: true },
     { key: 'cluster', content: 'Cluster', isSortable: true },
@@ -154,6 +155,7 @@ function toRows(facts) {
     key: fact.fact_id,
     cells: [
       { key: `${fact.fact_id}:type`, content: fact.fact_type },
+      { key: `${fact.fact_id}:source`, content: <FactSourceBadge sourceSystem={fact.source_system} synthetic={fact.synthetic} /> },
       { key: `${fact.fact_id}:summary`, content: fact.summary },
       { key: `${fact.fact_id}:weight`, content: Number(fact.weight).toFixed(2) },
       { key: `${fact.fact_id}:cluster`, content: fact.cluster },
@@ -354,8 +356,7 @@ function benchmarkRows(results, tallies) {
 
   return results.map((result, index) => {
     const evaluated = result.evaluated !== false;
-    const sourceLabel =
-      result.source_label || (result.source === 'mock' ? 'Mock fallback' : 'LLM');
+    const sourceLabel = benchmarkSourceLabel(result);
 
     return {
       key: `benchmark:${result.scenario_id ?? index}`,
@@ -410,32 +411,42 @@ function mergeBenchmarkResults(existing, incoming) {
   return Array.from(byScenario.values());
 }
 
+function benchmarkSourceLabel(result) {
+  if (result && typeof result.source_label === 'string' && result.source_label) {
+    return result.source_label;
+  }
+  if (result && result.source === 'error') {
+    return 'Error';
+  }
+  return 'Deterministic';
+}
+
 function sourceLabel(run) {
   if (!run) {
     return null;
   }
-  return run.fallback_used || run.source === 'mock' ? 'Mock (fallback)' : 'LLM';
-}
-
-function SourceBadge({ source, fallback }) {
-  if (fallback) {
-    return <Lozenge appearance="warning">Mock (fallback)</Lozenge>;
+  if (run.source === 'deterministic') {
+    return 'deterministic rules';
   }
-  return source === 'llm' ? (
-    <Lozenge appearance="success">LLM</Lozenge>
-  ) : (
-    <Lozenge appearance="default">Mock</Lozenge>
-  );
+  return 'the stored legacy run';
 }
 
-function FactSourceBadge({ sourceSystem }) {
+function SourceBadge({ source }) {
+  if (source === 'deterministic') {
+    return <Lozenge appearance="success">Deterministic</Lozenge>;
+  }
+  return <Lozenge appearance="default">Legacy run</Lozenge>;
+}
+
+function FactSourceBadge({ sourceSystem, synthetic }) {
+  if (synthetic) return <Lozenge appearance="warning">Synthetic demo</Lozenge>;
   if (sourceSystem === 'jira') {
     return <Lozenge appearance="default">Jira</Lozenge>;
   }
   if (sourceSystem === 'confluence') {
     return <Lozenge appearance="default">Confluence</Lozenge>;
   }
-  return <Lozenge appearance="default">Demo</Lozenge>;
+  return <Lozenge appearance="default">{sourceSystem || 'Unknown'}</Lozenge>;
 }
 
 function ConfidenceLozenge({ confidence }) {
@@ -482,6 +493,9 @@ const App = () => {
   const [importResult, setImportResult] = useState(null);
   const [isImportLoading, setIsImportLoading] = useState(false);
   const [sourceCounts, setSourceCounts] = useState({ seeded: 0, imported: 0, total: 0 });
+  const [graphIssueKey, setGraphIssueKey] = useState('');
+  const [graphResult, setGraphResult] = useState(null);
+  const [isGraphLoading, setIsGraphLoading] = useState(false);
 
   // Publish to Confluence
   const [confluenceSpaceKey, setConfluenceSpaceKey] = useState('');
@@ -648,7 +662,7 @@ const App = () => {
       setMessage({
         appearance: 'success',
         title: 'Demo data reset',
-        text: `Cleared ${resetResult.cleared} facts and the ledger index. The ledger now contains ${nextFacts.length}.`,
+        text: `Cleared ${resetResult.cleared} demo facts; retained ${resetResult.retained} imported facts.`,
       });
     } catch (error) {
       setMessage({
@@ -658,6 +672,23 @@ const App = () => {
       });
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleGraphDependencies = async () => {
+    setIsGraphLoading(true);
+    setGraphResult(null);
+    setMessage(null);
+    try {
+      const result = await invoke('getGraphDependencies', { issueKey: graphIssueKey });
+      if (!result || result.status !== 'SUCCESS') {
+        throw new Error(result?.message || 'Could not query Teamwork Graph.');
+      }
+      setGraphResult(result);
+    } catch (error) {
+      setMessage({ appearance: 'error', title: 'Teamwork Graph lookup failed', text: messageFor(error) });
+    } finally {
+      setIsGraphLoading(false);
     }
   };
 
@@ -683,6 +714,7 @@ const App = () => {
         throw new Error((result && result.message) || 'importJiraIssues did not complete.');
       }
       setImportResult({ type: 'jira', ...result });
+      if (result.imported > 0) { setHypotheses([]); setEngineRun(null); setProposalRun(null); setPostmortem(null); setDecision(null); }
       await loadSourceCounts();
       const nextFacts = await readLedger();
       setFacts(nextFacts);
@@ -722,6 +754,7 @@ const App = () => {
         throw new Error((result && result.message) || 'importConfluenceRunbook did not complete.');
       }
       setImportResult({ type: 'confluence', ...result });
+      if (result.imported > 0) { setHypotheses([]); setEngineRun(null); setProposalRun(null); setPostmortem(null); setDecision(null); }
       await loadSourceCounts();
       const nextFacts = await readLedger();
       setFacts(nextFacts);
@@ -763,22 +796,16 @@ const App = () => {
       }
 
       const run = {
-        source: result.source === 'llm' ? 'llm' : 'mock',
+        source:
+          result.source === 'deterministic' ? 'deterministic' : 'legacy',
         model: typeof result.model === 'string' ? result.model : null,
-        fallback_used: Boolean(result.fallback_used),
-        fallback_reason:
-          typeof result.fallback_reason === 'string'
-            ? result.fallback_reason
-            : null,
       };
 
       setHypotheses(result.hypotheses);
       setEngineRun(run);
       setMessage({
-        appearance: run.fallback_used ? 'warning' : 'success',
-        title: run.fallback_used
-          ? 'Hypotheses scored with fallback'
-          : 'Hypotheses scored',
+        appearance: 'success',
+        title: 'Hypotheses scored',
         text: `Scored ${result.hypotheses.length} hypotheses with ${sourceLabel(
           run,
         )}.`,
@@ -1017,7 +1044,7 @@ const App = () => {
 
       const notEvaluatedNote =
         metrics.not_evaluated_count > 0
-          ? ` ${metrics.not_evaluated_count} scenario(s) were not evaluated because the LLM fell back to the deterministic mock.`
+          ? ` ${metrics.not_evaluated_count} scenario(s) were not evaluated because they came from a legacy fallback result.`
           : '';
       setMessage({
         appearance: finished
@@ -1049,6 +1076,7 @@ const App = () => {
     isPostmortemLoading ||
     isBenchmarkLoading ||
     isImportLoading ||
+    isGraphLoading ||
     isPublishLoading;
 
   return (
@@ -1065,9 +1093,10 @@ const App = () => {
         {showOnboarding && (
           <SectionMessage appearance="information" title="Welcome to Sentinel">
             <Text>
-              This app demonstrates incident analysis with a fact-ledger, deterministic scoring,
-              and optional Forge LLM. To get started, click <Strong>Load demo scenario</Strong>
-              below. It will populate the ledger with deterministic facts for a checkout incident.
+              This app demonstrates evidence-first incident analysis with a fact-ledger,
+              deterministic scoring, and a deterministic hypothesis engine. No external model
+              API is called. To get started, click <Strong>Load demo scenario</Strong> below.
+              It will populate the ledger with deterministic facts for a checkout incident.
             </Text>
             <Text>
               After loading, use the tabs to explore: <Strong>Evidence</Strong> (facts),
@@ -1121,8 +1150,8 @@ const App = () => {
                 <Strong>Quick Actions</Strong>
                 <Text>
                   Demo-only evidence for a checkout incident. Loading the scenario writes
-                  deterministic fact IDs, so loading it again overwrites the same keys
-                  instead of creating duplicates.
+                  deterministic fact IDs, so loading it again overwrites the same demo keys.
+                  Imported evidence is preserved on load and reset. Use non-confidential test data only: this ledger is shared within the app installation.
                 </Text>
                 <Inline space="space.200">
                   <Button
@@ -1220,10 +1249,46 @@ const App = () => {
               </Box>
 
               <Box>
+                <Stack space="space.200">
+                  <Inline alignBlock="center" space="space.200">
+                    <Strong>Teamwork Graph — incident dependencies</Strong>
+                    <Lozenge appearance="information">Live context</Lozenge>
+                  </Inline>
+                  <Text>Find work that may block an incident, downstream work that could be affected, and linked issues. Relationships guide investigation but do not prove root cause or change confidence scores.</Text>
+                  <Label labelFor="graph-issue-key">Incident Jira issue key</Label>
+                  <Textfield id="graph-issue-key" name="graph-issue-key" placeholder="e.g., OPS-42"
+                    value={graphIssueKey} onChange={(e) => { setGraphIssueKey(e.target?.value || ''); setGraphResult(null); }}
+                    isDisabled={isBusy} />
+                  <Button appearance="primary" onClick={handleGraphDependencies} isDisabled={isBusy || !graphIssueKey.trim()}>
+                    {isGraphLoading ? 'Querying Teamwork Graph…' : 'Find connected work'}
+                  </Button>
+                  {graphResult && (
+                    <Stack space="space.200">
+                      <Text><Strong>{graphResult.issue.key}</Strong> — {graphResult.issue.summary}</Text>
+                      <Text>{`Returned ${graphResult.count} relationship entries across three groups, visible to your account.`}</Text>
+                      {graphResult.count === 0 && <SectionMessage appearance="information" title="No visible relationships"><Text>Link work items in Jira, or wait for Graph indexing, then try again. An empty result is not proof that there are no dependencies.</Text></SectionMessage>}
+                      {graphResult.groups.map((group) => (
+                        <Box key={group.key}>
+                          <Strong>{`${group.label} (${group.items.length})`}</Strong>
+                          {group.items.length > 0 ? (
+                            <DynamicTable
+                              head={{ cells: [{ key: 'issue', content: 'Issue' }, { key: 'summary', content: 'Summary' }, { key: 'status', content: 'Status' }] }}
+                              rows={group.items.map((item) => ({ key: item.id, cells: [{ key: `${item.id}:key`, content: item.key }, { key: `${item.id}:summary`, content: item.summary }, { key: `${item.id}:status`, content: item.status }] }))}
+                            />
+                          ) : <Text>No visible items.</Text>}
+                          {group.has_more && <Text>Showing up to 25 results; more may exist.</Text>}
+                        </Box>
+                      ))}
+                    </Stack>
+                  )}
+                </Stack>
+              </Box>
+
+              <Box>
                 <Strong>How Sentinel Scores</Strong>
                 <Text>
-                  Sentinel uses a deterministic, transparent scoring algorithm. No model is involved
-                  in scoring — the LLM only generates hypothesis text. The rules:
+                  Sentinel uses deterministic, transparent rules end to end. No model is involved
+                  in generating hypothesis text or scoring it. The rules:
                 </Text>
                 <Stack space="space.100">
                   <Text>• <Strong>Evidence clusters:</Strong> Each fact belongs to a cluster (e.g., a deploy, a Jira ticket). Multiple facts in the same cluster count once (noisy-OR).</Text>
@@ -1234,7 +1299,7 @@ const App = () => {
                   <Text>• <Strong>Confidence:</Strong> confidence = support × (1 − contradiction) — bounded [0, 1].</Text>
                   <Text>• <Strong>Insufficient evidence:</Strong> Support &lt; 0.2 → hypothesis marked "Insufficient Evidence" (abstains).</Text>
                   <Text>• <Strong>Ranking:</Strong> Confidence ↓, then corroboration count ↓, then causal cluster count ↓.</Text>
-                  <Text>• <Strong>Benchmark:</Strong> 5 synthetic scenarios with known ground truth. Mock fallback runs are excluded from accuracy.</Text>
+                  <Text>• <Strong>Benchmark:</Strong> 5 synthetic scenarios with known ground truth. Every scenario is evaluated with the same deterministic generator.</Text>
                 </Stack>
               </Box>
             </Stack>
@@ -1251,6 +1316,7 @@ const App = () => {
                   </Text>
                 </Inline>
               </Box>
+              {sourceCounts.seeded > 0 && <SectionMessage appearance="warning" title="Synthetic evidence present"><Text>Demo facts are labelled synthetic. Any result that uses these facts is a simulated incident analysis, not a verified production diagnosis.</Text></SectionMessage>}
               <DynamicTable
                 caption="Sentinel facts"
                 head={TABLE_HEAD}
@@ -1272,10 +1338,11 @@ const App = () => {
               <Box>
                 <Strong>Hypothesis Engine</Strong>
                 <Text>
-                  Generates hypotheses with Forge LLM when available, then scores them
-                  deterministically against the ledger. If the model is unavailable or
-                  returns unusable JSON, this run falls back to the deterministic mock.
-                  Citations to facts that do not exist are rejected as hallucinations.
+                  Builds candidate hypotheses from ledger evidence clusters with deterministic
+                  rules (no external LLM call), then scores them against the ledger. The seeded
+                  demo uses three fixed fixture hypotheses, including one with a nonexistent fact
+                  ID so the hallucination guard is visible. Citations to nonexistent facts or
+                  remediation actions are rejected.
                 </Text>
                 <Inline space="space.200">
                   <Button
@@ -1290,22 +1357,11 @@ const App = () => {
                 {engineRun && (
                   <Inline space="space.200" alignBlock="center">
                     <Text>Source:</Text>
-                    <SourceBadge source={engineRun.source} fallback={engineRun.fallback_used} />
-                    {engineRun.source === 'llm' && engineRun.model && (
+                    <SourceBadge source={engineRun.source} />
+                    {engineRun.source === 'deterministic' && engineRun.model && (
                       <Text color="color.text.subtle">({engineRun.model})</Text>
                     )}
                   </Inline>
-                )}
-                {engineRun && engineRun.fallback_used && (
-                  <SectionMessage appearance="warning" title="LLM fallback used">
-                    <Text>
-                      {`This run used the deterministic mock instead of Forge LLM.${
-                        engineRun.fallback_reason
-                          ? ` Reason: ${engineRun.fallback_reason}`
-                          : ''
-                      }`}
-                    </Text>
-                  </SectionMessage>
                 )}
               </Box>
               <DynamicTable
@@ -1381,16 +1437,11 @@ const App = () => {
                     </Inline>
                     <Inline space="space.300" alignBlock="center">
                       <Text>
-                        Run source: <SourceBadge source={proposalRun.source} fallback={proposalRun.fallback_used} />
-                        {proposalRun.source === 'llm' && proposalRun.model && (
+                        Run source: <SourceBadge source={proposalRun.source} />
+                        {proposalRun.source === 'deterministic' && proposalRun.model && (
                           <Text color="color.text.subtle">({proposalRun.model})</Text>
                         )}
                       </Text>
-                      {proposalRun.fallback_used && (
-                        <Text color="color.text.subtle">
-                          Fallback reason: {proposalRun.fallback_reason || 'unknown'}
-                        </Text>
-                      )}
                     </Inline>
                     {proposalRun.run_created_at && (
                       <Text color="color.text.subtle">Run scored at: {proposalRun.run_created_at}</Text>
@@ -1599,9 +1650,9 @@ const App = () => {
                   Runs five synthetic scenarios authored by the developer and compares
                   the predicted cause with the known ground truth. These are evaluation
                   scenarios, not production incidents, and benchmark runs never write to
-                  the ledger, proposal store, or audit log. A scenario that falls back to
-                  the deterministic mock is shown as not evaluated and excluded from
-                  accuracy.
+                  the ledger, proposal store, or audit log. The same deterministic
+                  generator used in production evaluates each scenario with no external
+                  model call.
                 </Text>
                 <Inline space="space.200">
                   <Button
@@ -1649,7 +1700,7 @@ const App = () => {
                     </Inline>
                     {benchmarkMetrics.not_evaluated_count > 0 && (
                       <Text color="color.text.subtle">
-                        Not evaluated (mock fallback): {benchmarkMetrics.not_evaluated_count}
+                        Not evaluated (legacy fallback): {benchmarkMetrics.not_evaluated_count}
                       </Text>
                     )}
                     <Inline space="space.400" shouldWrap>

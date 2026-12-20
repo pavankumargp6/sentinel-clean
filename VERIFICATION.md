@@ -1,21 +1,21 @@
 # Sentinel Verification Log
 
-## Current Verification Status (Dec 19, 2026)
+## Current Verification Status (Dec 20, 2026)
 
-- **Local tests:** `npm test` — **158 tests, 158 pass, 0 fail**.
-- **Lint:** `npm run lint` passes; `node --check src/index.js` passes.
-- **Forge lint:** `forge lint --approve MAJOR_VERSION_RULE` — **0 errors, 0 warnings, 0 approvals** with Forge CLI 16.2.0.
-- **Manifest:** `jira:globalPage`, `function` (`resolver`, `getIncidentContext`, `findSimilarIncidents`), `action` (`get-incident-context-action`, `find-similar-incidents-action`), `rovo:mcp`, `rovo:agent`, `llm`, and `app.rovo` metadata (`tag`, `description`, `keywords`).
+- **Local tests:** `npm test` — **146 tests, 146 pass, 0 fail**.
+- **Lint:** `npm run lint` passes; `node --check src/index.js`, `src/deterministicHypotheses.js`, and `src/demoHypotheses.js` pass.
+- **Forge lint:** `forge lint --approve MAJOR_VERSION_RULE` — no issues found with Forge CLI 16.2.0.
+- **Manifest:** `jira:globalPage`, `function` (`resolver`, `getIncidentContext`, `findSimilarIncidents`), `action` (`get-incident-context-action`, `find-similar-incidents-action`), `rovo:mcp`, `rovo:agent`, and `app.rovo` metadata (`tag`, `description`, `keywords`). The `llm` module and `@forge/llm` dependency were removed so no Forge LLM credits can be consumed.
 - **Scopes:** `read:jira-work`, `read:graph:issue:jira`, `storage:app`, `read:page:confluence`, `write:page:confluence`, `read:space:confluence`.
-- **Deployment:** Sentinel v7.1.0 deployed to the development environment; Jira and Confluence installations on `one-atlas-zgkb.atlassian.net` upgraded and up-to-date; `forge eligibility` confirms **Runs on Atlassian eligible**.
-- **Live flow verified (development install):**
+- **Deployment:** Sentinel v7.2.0 deployed to the development environment; Jira and Confluence installations on `one-atlas-zgkb.atlassian.net` are up-to-date; `forge eligibility` confirms **Runs on Atlassian eligible**.
+- **Live flow verified on v7.1.0 (pre-LLM-removal):**
   - Load demo scenario → 6 facts (Seeded 6 / Imported 0 / Total 6)
-  - Hypothesis Engine → 3 hypotheses scored with Forge LLM (`claude-sonnet-4-6`)
+  - Hypothesis Engine → 3 scored hypotheses
   - Remediation proposal → rollback `checkout-service` with blast radius, evidence, and instructions
   - Postmortem → generated from stored data
-  - Benchmark → 5/5 scenarios passed, Top-1 100% (4/4), Top-3 100% (4/4), abstention 100% (1/1), 6 remediation citations blocked
-- **Runtime integration coverage:** `test/resolverRuntime.test.js` drives the real resolver through the `@forge/resolver` envelope and tests exported `getIncidentContext` / `findSimilarIncidents` action handlers directly.
-- **Still pending live manual verification:** Jira import, Confluence runbook import, Confluence publish (writable space), Proposal approve/reject audit write, and Rovo Agent / MCP chat after admin enablement.
+  - Benchmark → 5/5 scenarios passed, Top-1 100% (4/4), Top-3 100% (4/4), abstention 100% (1/1)
+- **v7.2.0 verification:** `test/resolverRuntime.test.js` exercises the real resolver through the `@forge/resolver` envelope, proves zero model (`llm`) fetch calls, and confirms all five benchmark scenarios pass 5/5 with the deterministic generator; `test/deterministicHypotheses.test.js` covers demo, benchmark, imported-ledger, blocked-fact, and empty-ledger cases.
+- **Still pending live manual verification on v7.2.0:** Load demo, Hypothesis Engine + benchmark (browser recheck), Jira import, Confluence runbook import, Confluence publish (writable space), Proposal approve/reject audit write, and Rovo Agent / MCP chat after admin enablement.
 
 > Sections below are historical session notes; where older counts or module names differ from the current status above, the current status takes precedence.
 
@@ -410,13 +410,13 @@ Notes:
 | 2 | Forge deploy | CLI auth | `forge deploy --non-interactive -e development` |
 | 3 | Forge install --upgrade | Deploy + scope change | Run after deploy |
 | 4 | UI rendering (all tabs) | Deploy + install | Browser test on installed site |
-| 5 | Live Forge LLM integration | Deploy | Run Hypothesis Engine, check `fallback_used` |
+| 5 | Deterministic Hypothesis Engine live | Deploy + browser | Click Run Hypothesis Engine, check `source: deterministic` and no Forge LLM calls |
 | 6 | Jira import with real data | Second site + perms | `importJiraIssues` with valid project key |
 | 7 | Confluence import with real data | Second site + perms | `importConfluenceRunbook` with valid page ID |
 | 8 | Confluence publish live | Second site + write perms | Publish postmortem, verify page content |
 | 9 | Rovo agent "Sentinel" | Admin enablement + Rovo Studio | Create agent, test queries |
-| 10 | MCP server external client | Admin enablement | Connect Cursor/Claude Desktop |
-| 11 | Benchmark live LLM accuracy | Deploy + real LLM | Run benchmark, check metrics |
+| 10 | MCP server external client | Admin enablement | Connect external MCP client |
+| 11 | Benchmark live accuracy (deterministic) | Deploy + browser | Run benchmark, verify 5/5 metrics |
 | 12 | Data isolation (two sites) | Second site | Install on Site A and B, verify no leakage |
 | 13 | Runs on Atlassian eligibility | Deploy | `forge eligibility` |
 | 14 | Onboarding/empty states UI | Deploy + install | Fresh site first load |
@@ -433,7 +433,7 @@ source ~/.nvm/nvm.sh && nvm use 22.23.4
 # Local checks (already passing)
 npm test
 npm run lint
-node --check src/index.js src/benchmark.js src/fixtures.js src/llm.js src/postmortem.js src/confluenceFormat.js
+node --check src/index.js src/benchmark.js src/fixtures.js src/deterministicHypotheses.js src/demoHypotheses.js src/postmortem.js src/confluenceFormat.js
 git diff --check
 
 # Forge authentication
@@ -459,9 +459,9 @@ forge eligibility
 
 ```
 $ npm test
-# tests 158
+# tests 146
 # suites 16
-# pass 158
+# pass 146
 # fail 0
 # cancelled 0
 # skipped 0
@@ -495,7 +495,6 @@ historical per-module suites listed below.
 | `jira:globalPage` | `sentinel-clean-global-page` | Code complete + live verified |
 | `function` | `resolver` | 16 resolvers |
 | `function` | `getIncidentContext`, `findSimilarIncidents` | Direct Rovo/MCP action handlers |
-| `llm` | `sentinel-llm` | Claude model |
 | `action` | `get-incident-context-action`, `find-similar-incidents-action` | Lint clean; handlers exported |
 | `rovo:mcp` | `sentinel-mcp` | Lint clean; tools exposed |
 | `rovo:agent` | `sentinel-agent` | Lint clean; prompt + actions configured |
@@ -503,4 +502,22 @@ historical per-module suites listed below.
 
 ---
 
-*Last updated: Dec 19, 2026 — All local checks passing, Forge lint clean, app v7.1.0 live (Runs on Atlassian eligible) and live demo flow verified.*
+## 12. Zero-LLM-cost deterministic hypothesis engine (Session 12)
+
+- **Date:** Dec 20, 2026
+- **Reason:** Forge LLM has 0 free credits; Billing Console showed 100% LLM input/output credits used on `sentinel-clean` with a USD 0.08 upcoming bill estimate. Removing the `llm` module and `@forge/llm` dependency is required for ongoing $0 LLM usage.
+- **Changes:**
+  - Added `src/deterministicHypotheses.js`: clusters causal ledger facts by evidence cluster, ranks clusters by weight, and emits up to three grounded hypotheses with alert context. The seeded demo fixture keeps the three fixed demo hypotheses from `src/demoHypotheses.js` (renamed from `src/mockLLM.js`). Remediation actions are excluded from candidates and citations.
+  - Wired `generateHypotheses` and `runBenchmark` in `src/index.js` to the deterministic generator; both paths make no network/model calls.
+  - Removed `llm` module `sentinel-llm` from `manifest.yml`; removed `@forge/llm` from `package.json`/lockfile.
+  - Removed unused `src/llm.js`, `src/llmRun.js`, `src/llmParser.js`, `test/llmParser.test.js`, `test/llmRun.test.js`.
+  - Updated `src/frontend/index.jsx` source labels/messages, `src/benchmark.js` source normalization, `src/postmortem.js` / `src/runStore.js` legacy source handling, and tests.
+  - `test/resolverRuntime.test.js` now fails if any `llm` fetch is attempted and asserts all five benchmark scenarios pass 5/5 with `source: deterministic`.
+  - Added `test/deterministicHypotheses.test.js` covering demo, benchmark, imported-ledger, blocked-fact, and empty-ledger behavior.
+- **Local checks:** `npm test` — 146/146 pass; `npm run lint` — pass; `node --check` — pass; `forge lint --approve MAJOR_VERSION_RULE` — no issues.
+- **Deployment:** v7.2.0 deployed to development; `forge install list` shows Jira and Confluence installations up-to-date; `forge eligibility` confirms v7.2.0 eligible.
+- **Pending:** live browser recheck of all UI flows on v7.2.0, and billing support resolution for the existing USD 0.08 bill / payment-method banner without adding a card.
+
+---
+
+*Last updated: Dec 20, 2026 — All local checks passing, Forge lint clean, app v7.2.0 live (Runs on Atlassian eligible); LLM module removed for $0 LLM cost; live browser checks on v7.2.0 pending.*

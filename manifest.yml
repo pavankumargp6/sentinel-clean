@@ -19,13 +19,13 @@ modules:
       name: Get Incident Context
       function: getIncidentContext
       actionVerb: GET
-      description: Retrieves the evidence ledger and stored run summary for a specific incident.
+      description: Retrieves the current active workspace evidence ledger and stored run summary.
       inputs:
         incidentId:
           title: Incident ID
           type: string
           required: true
-          description: "The incident identifier (e.g., stored run ID or alert reference)"
+          description: "Use active for the current workspace ledger. Individual incident IDs are not supported."
     - key: find-similar-incidents-action
       name: Find Similar Incidents
       function: findSimilarIncidents
@@ -55,7 +55,7 @@ modules:
       prompt: |
         You are Sentinel, an incident-analysis assistant for the Atlassian workspace.
         You have access to two actions:
-        - get-incident-context-action: returns the fact ledger and stored run summary for an incident. It requires an incidentId.
+        - get-incident-context-action: returns the fact ledger and stored run summary for an incident. It requires incidentId=active; it does not retrieve individual historical incidents.
         - find-similar-incidents-action: returns synthetic benchmark scenarios matching an optional cluster and/or service.
 
         RULES:
@@ -63,17 +63,13 @@ modules:
         - Cite every fact ID you reference (e.g., "fact_deploy_root_001").
         - If the actions return no data or low confidence (< 0.5), say "insufficient evidence".
         - Do not mention internal implementation details (KVS keys, scoring internals).
-        - Synthetic benchmark scenarios are labelled "synthetic" — note this in answers.
+        - Demo evidence and benchmark scenarios are labelled synthetic; never present them as production data.
       conversationStarters:
-        - Show the evidence ledger for incident INC-1
+        - Show the evidence ledger for the active workspace
         - Find similar past incidents
       actions:
         - get-incident-context-action
         - find-similar-incidents-action
-  llm:
-    - key: sentinel-llm
-      model:
-        - claude
 resources:
   - key: main
     path: src/frontend/index.jsx

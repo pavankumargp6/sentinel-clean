@@ -7,7 +7,7 @@ import {
   calculateConfidence,
   rankHypotheses,
 } from '../src/scoring.js';
-import { generateMockHypotheses } from '../src/mockLLM.js';
+import { generateDemoHypotheses } from '../src/demoHypotheses.js';
 import {
   LAST_PROPOSAL_KEY,
   LAST_RUN_KEY,
@@ -22,7 +22,7 @@ const FIXED_NOW = 1760000000000;
 
 function scoredRun() {
   const facts = buildDemoScenario(FIXED_NOW);
-  const raw = generateMockHypotheses(applyCausalInversionGuard(facts));
+  const raw = generateDemoHypotheses(applyCausalInversionGuard(facts));
   const scored = raw.map((hypothesis) => {
     const result = calculateConfidence(hypothesis, facts);
     return {

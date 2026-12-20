@@ -6,7 +6,7 @@
  */
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBenchmarkScenarios } from '../src/fixtures.js';
+import { buildDemoScenario, buildBenchmarkScenarios } from '../src/fixtures.js';
 import { BENCHMARK_LABEL } from '../src/benchmark.js';
 import {
   INDEX_KEY,
@@ -25,6 +25,7 @@ import {
 // These mirror the logic in src/index.js handlers
 // ============================================================
 
+const DEMO_FACT_IDS = new Set(buildDemoScenario().map((f) => f.fact_id));
 const mockKvsStore = new Map();
 
 function resetMockKvs() {
@@ -58,6 +59,7 @@ async function getLedgerFacts() {
 
   const summaries = facts.map((fact) => ({
     fact_id: fact.fact_id,
+    synthetic: DEMO_FACT_IDS.has(fact.fact_id),
     fact_type: fact.fact_type,
     source_system: fact.source_system,
     source_ref: fact.source_ref,
@@ -114,6 +116,9 @@ async function getIncidentContextLogic(payload) {
     };
   }
 
+  if (incidentId.trim().toLowerCase() !== 'active') {
+    return { status: 'ERROR', message: 'Use the active workspace ledger.' };
+  }
   const [ledger, storedRun] = await Promise.all([
     getLedgerFacts(),
     getStoredRunSummary(),
@@ -126,7 +131,9 @@ async function getIncidentContextLogic(payload) {
     ledger_count: ledger.count,
     stored_run: storedRun,
     source: 'ledger+runStore',
-    synthetic: false,
+    synthetic: ledger.facts.some((f) => f.synthetic),
+    contains_imported: ledger.facts.some((f) => !f.synthetic),
+    scope: 'active_workspace_ledger',
   };
 }
 
@@ -243,9 +250,9 @@ describe('getIncidentContext logic', () => {
   });
 
   it('returns SUCCESS with empty ledger and no stored run', async () => {
-    const result = await getIncidentContextLogic({ inputs: { incidentId: 'INC-123' } });
+    const result = await getIncidentContextLogic({ inputs: { incidentId: 'active' } });
     assert.equal(result.status, 'SUCCESS');
-    assert.equal(result.incident_id, 'INC-123');
+    assert.equal(result.incident_id, 'active');
     assert.deepEqual(result.ledger, []);
     assert.equal(result.ledger_count, 0);
     assert.equal(result.stored_run, null);
@@ -258,9 +265,9 @@ describe('getIncidentContext logic', () => {
     mockKvsStore.set(INDEX_KEY, { fact_ids: ['fact_001'], version: 1 });
     mockKvsStore.set(factKey('fact_001'), fact);
 
-    const result = await getIncidentContextLogic({ inputs: { incidentId: 'INC-123' } });
+    const result = await getIncidentContextLogic({ inputs: { incidentId: 'active' } });
     assert.equal(result.status, 'SUCCESS');
-    assert.equal(result.incident_id, 'INC-123');
+    assert.equal(result.incident_id, 'active');
     assert.equal(result.ledger_count, 1);
     assert.equal(result.ledger.length, 1);
     assert.equal(result.ledger[0].fact_id, 'fact_001');
@@ -276,7 +283,7 @@ describe('getIncidentContext logic', () => {
     mockKvsStore.set(factKey('fact_001'), fact);
     mockKvsStore.set(LAST_RUN_KEY, run);
 
-    const result = await getIncidentContextLogic({ inputs: { incidentId: 'INC-123' } });
+    const result = await getIncidentContextLogic({ inputs: { incidentId: 'active' } });
     assert.equal(result.status, 'SUCCESS');
     assert.equal(result.ledger_count, 1);
     assert.ok(result.stored_run);
@@ -298,7 +305,7 @@ describe('getIncidentContext logic', () => {
     mockKvsStore.set(INDEX_KEY, { fact_ids: ['fact_001'], version: 1 });
     mockKvsStore.set(factKey('fact_001'), fact);
 
-    const result = await getIncidentContextLogic({ inputs: { incidentId: 'INC-123' } });
+    const result = await getIncidentContextLogic({ inputs: { incidentId: 'active' } });
     const outputStr = JSON.stringify(result);
     assert.ok(!outputStr.includes('sentinel:fact:'));
     assert.ok(!outputStr.includes('sentinel:index'));

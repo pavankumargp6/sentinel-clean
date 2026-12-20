@@ -2,10 +2,10 @@
  * Sentinel benchmark harness.
  *
  * Pure orchestration: the caller injects a generator. Tests pass a stubbed
- * generator; the resolver passes a wrapper around the Forge LLM. This module
- * has no Forge imports and never touches KVS, the stored run, proposals, or the
- * audit log. Benchmark results are synthetic and must not be presented as real
- * incident outcomes.
+ * generator; the resolver passes the same deterministic rules generator used
+ * in production. This module has no Forge imports, makes no model calls, and
+ * never touches KVS, the stored run, proposals, or the audit log. Benchmark
+ * results are synthetic and must not be presented as real incident outcomes.
  *
  * Evaluation rules:
  * - A cause scenario passes when the rank-1 hypothesis has a valid causal
@@ -13,16 +13,16 @@
  * - Top-3 correctness uses the same rule against the first three hypotheses.
  * - An abstain scenario passes when no hypothesis clears the same 0.5
  *   confidence threshold used by the proposal builder.
- * - A scenario produced by the deterministic mock fallback is marked
+ * - A scenario produced by the legacy deterministic mock fallback is marked
  *   `evaluated: false` and excluded from every accuracy denominator. Its
  *   predictions remain visible for transparency, but it can never count as a
- *   pass or a failure. Only real LLM output is evaluated.
+ *   pass or a failure. Deterministic generator output is evaluated.
  * - Generator errors are evaluated failures, not valid abstentions.
  * - Citations to nonexistent facts and citations to remediation actions are
  *   blocked by the deterministic scorer and counted separately. They can never
  *   contribute to a correct answer. A remediation-blocked count of zero only
- *   means the model did not cite the bait in that run; the unit tests prove
- *   separately that a cited remediation fact is blocked and counted.
+ *   means the generator did not cite the bait in that run; the unit tests
+ *   prove separately that a cited remediation fact is blocked and counted.
  */
 import {
   calculateConfidence,
@@ -79,20 +79,20 @@ const NOT_EVALUATED_REASON =
 /**
  * Normalizes the two generator return shapes into one internal shape.
  *
- * A raw array is treated as real LLM output because only the live wrapper
- * returns the richer object. Tests and other callers can simulate a mock
- * fallback by returning `{ hypotheses, source: 'mock' }` or by setting
- * `fallback_used: true`.
+ * A raw array is treated as deterministic generator output because the live
+ * deterministic wrapper returns the richer object. Tests and other callers
+ * can simulate a legacy mock fallback by returning
+ * `{ hypotheses, source: 'mock' }` or by setting `fallback_used: true`.
  *
  * @param {object[]|{hypotheses: object[], source?: string, fallback_used?: boolean, fallback_reason?: string}} generated
- * @returns {{hypotheses: object[], source: 'llm'|'mock', source_label: string, fallback_reason: string|null}}
+ * @returns {{hypotheses: object[], source: 'llm'|'mock'|'deterministic', source_label: string, fallback_reason: string|null}}
  */
 function normalizeGeneratorResult(generated) {
   if (Array.isArray(generated)) {
     return {
       hypotheses: generated,
-      source: 'llm',
-      source_label: 'LLM',
+      source: 'deterministic',
+      source_label: 'Deterministic',
       fallback_reason: null,
     };
   }
@@ -103,7 +103,11 @@ function normalizeGeneratorResult(generated) {
 
   const usedMock =
     generated.fallback_used === true || generated.source === 'mock';
-  const source = usedMock ? 'mock' : 'llm';
+  const source = usedMock
+    ? 'mock'
+    : generated.source === 'deterministic'
+      ? 'deterministic'
+      : 'llm';
   const fallbackReason =
     typeof generated.fallback_reason === 'string' &&
     generated.fallback_reason.length > 0
@@ -113,7 +117,12 @@ function normalizeGeneratorResult(generated) {
   return {
     hypotheses: generated.hypotheses,
     source,
-    source_label: source === 'mock' ? 'Mock fallback' : 'LLM',
+    source_label:
+      source === 'mock'
+        ? 'Mock fallback'
+        : source === 'deterministic'
+          ? 'Deterministic'
+          : 'LLM',
     fallback_reason: fallbackReason,
   };
 }
@@ -123,7 +132,7 @@ function normalizeGeneratorResult(generated) {
  *
  * Programmer errors (a malformed scenario) throw and stop the whole run before
  * any generator is called. Generator errors are handled per scenario instead,
- * so one bad model response does not discard the other results.
+ * so one bad result does not discard the other results.
  *
  * @param {object} scenario
  * @returns {{abstain: boolean, cause_fact_ids: string[]}}
@@ -334,10 +343,11 @@ function errorResult(scenario, meta, error) {
     predicted_cause_fact_ids: [],
     confidence: null,
     // A generator failure is not a valid abstention and is not a mock
-    // fallback. It is an attempted LLM result that is counted as a failure.
+    // fallback. It is an attempted generator result that is counted as a
+    // failure.
     abstained: false,
-    source: 'llm',
-    source_label: 'LLM',
+    source: 'error',
+    source_label: 'Error',
     evaluated: true,
     not_evaluated_reason: null,
     passed: false,
@@ -378,8 +388,8 @@ export function summarizeBenchmarkResults(results) {
   const safeResults = Array.isArray(results)
     ? results.filter((result) => isObject(result))
     : [];
-  // Older results without an explicit `evaluated` flag predate mock-fallback
-  // support and were all real LLM results. Treat only `false` as excluded.
+  // Legacy results without an explicit `evaluated` flag predate fallback
+  // support and were all evaluated. Treat only `false` as excluded.
   const evaluatedResults = safeResults.filter(
     (result) => result.evaluated !== false,
   );
@@ -522,13 +532,15 @@ export function updateBenchmarkTallies(previous, results) {
 /**
  * Runs every scenario sequentially with the injected generator.
  *
- * Sequential execution is intentional for the live path: it keeps the model
- * calls inside the resolver's time budget and avoids interleaved latency.
+ * Sequential execution is intentional for the live path: the UI calls the
+ * resolver again for each pending scenario, so each request stays small and
+ * results arrive in a stable order.
  *
  * The generator receives the whole scenario object. It may return an array of
  * raw hypotheses, or an object with a `hypotheses` array plus optional
- * `source`, `fallback_used`, and `fallback_reason` fields. The live wrapper
- * returns the Forge LLM result shape; tests can return either shape.
+ * `source`, `fallback_used`, and `fallback_reason` fields. The live
+ * deterministic wrapper returns the richer object; tests can return either
+ * shape.
  *
  * @param {object} params
  * @param {object[]} params.scenarios

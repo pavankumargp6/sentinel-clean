@@ -19,6 +19,7 @@ const MIN_CONFIDENCE = 0.5;
 const SOURCE_LABELS = Object.freeze({
   llm: 'LLM',
   mock: 'Mock',
+  deterministic: 'Deterministic',
 });
 
 /**
@@ -671,7 +672,12 @@ export function buildPostmortem({
       : null,
     confidence,
     source,
-    source_type: run.source === 'llm' ? 'llm' : 'mock',
+    source_type:
+      run.source === 'deterministic'
+        ? 'deterministic'
+        : run.source === 'llm'
+          ? 'llm'
+          : 'mock',
     model: typeof run.model === 'string' ? run.model : null,
     fallback_used: Boolean(run.fallback_used),
     fallback_reason:
