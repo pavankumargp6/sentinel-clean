@@ -1266,14 +1266,16 @@ const App = () => {
                     <Stack space="space.200">
                       <Text><Strong>{graphResult.issue.key}</Strong> — {graphResult.issue.summary}</Text>
                       <Text>{`Returned ${graphResult.count} relationship entries across three groups, visible to your account.`}</Text>
+                      {graphResult.warning && <SectionMessage appearance="warning" title="Jira relationship fallback"><Text>{graphResult.warning}</Text></SectionMessage>}
+                      <Text>{graphResult.source === 'teamwork_graph' ? 'Source: Teamwork Graph traversal' : graphResult.source === 'jira_rest+teamwork_graph' ? `Sources: Jira relationships + Teamwork Graph context (${graphResult.graph_count} work items hydrated)` : 'Source: Jira REST only — no Graph context returned'}</Text>
                       {graphResult.count === 0 && <SectionMessage appearance="information" title="No visible relationships"><Text>Link work items in Jira, or wait for Graph indexing, then try again. An empty result is not proof that there are no dependencies.</Text></SectionMessage>}
                       {graphResult.groups.map((group) => (
                         <Box key={group.key}>
                           <Strong>{`${group.label} (${group.items.length})`}</Strong>
                           {group.items.length > 0 ? (
                             <DynamicTable
-                              head={{ cells: [{ key: 'issue', content: 'Issue' }, { key: 'summary', content: 'Summary' }, { key: 'status', content: 'Status' }] }}
-                              rows={group.items.map((item) => ({ key: item.id, cells: [{ key: `${item.id}:key`, content: item.key }, { key: `${item.id}:summary`, content: item.summary }, { key: `${item.id}:status`, content: item.status }] }))}
+                              head={{ cells: [{ key: 'issue', content: 'Issue' }, { key: 'summary', content: 'Summary' }, { key: 'status', content: 'Status' }, { key: 'source', content: 'Context source' }] }}
+                              rows={group.items.map((item) => ({ key: item.id, cells: [{ key: `${item.id}:key`, content: item.key }, { key: `${item.id}:summary`, content: item.summary }, { key: `${item.id}:status`, content: item.status }, { key: `${item.id}:source`, content: item.context_source === 'jira_rest' ? 'Jira REST' : 'Teamwork Graph' }] }))}
                             />
                           ) : <Text>No visible items.</Text>}
                           {group.has_more && <Text>Showing up to 25 results; more may exist.</Text>}

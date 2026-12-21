@@ -191,6 +191,10 @@ forge install --upgrade
 
 ## Demo Script (Under 5 Minutes)
 
+**[Watch the public Codegeist 2026 demo (2:41)](https://youtu.be/Po_tkd0RXQs)** · [Devpost project](https://devpost.com/software/sentinel-evidence-first-incident-commander)
+
+The recording shows the live development installation using clearly labelled synthetic incident data. For data handling, see [Privacy notice](PRIVACY.md).
+
 | Time | Action | Judging Criteria |
 |------|--------|------------------|
 | **0:00–0:30** | **Open app** → shows onboarding message → click **Load demo scenario** | *First-run experience, empty-state handling* |
