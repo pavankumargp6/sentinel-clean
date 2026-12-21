@@ -2,7 +2,11 @@
 
 **Codegeist 2026 Submission** — Apps for Software Teams
 
-> "The most dangerous phrase in the language is 'we've always done it this way.'" — Grace Hopper
+Sentinel helps software teams investigate incidents using source-linked evidence, deterministic hypothesis scoring, human-reviewed remediation proposals, and auditable postmortems. It is an evaluation prototype, not an autonomous incident responder.
+
+- [Install and verification guide](INSTALL_TEST.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Real vs. synthetic evidence](REAL_VS_SYNTHETIC.md)
+- [Demo walkthrough](DEMO_SCRIPT.md)
+- Use non-confidential test data only. Live integration verification is tracked separately from synthetic fixtures.
 
 ---
 
@@ -21,45 +25,19 @@ Sentinel addresses this by enforcing **evidence-first incident analysis** with d
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      ATlassian Forge Platform                   │
-├─────────────────────────────────────────────────────────────────┤
-│  ┌─────────────┐   ┌─────────────┐   ┌─────────────────────┐   │
-│  │  Jira       │   │ Confluence  │   │  Teamwork Graph     │   │
-│  │  (issues,   │   │  (runbooks, │   │  (dependencies)   │   │
-│  │   changes)  │   │   pages)    │   │                     │   │
-│  └──────┬──────┘   └──────┬──────┘   └──────────┬──────────┘   │
-│         │                 │                     │              │
-│         └─────────────────┼─────────────────────┘              │
-│                           ▼                                    │
-│              ┌────────────────────────┐                         │
-│              │   Sentinel Resolvers   │                         │
-│              │   (src/index.js)       │                         │
-│              └───────────┬────────────┘                         │
-│                          │                                       │
-│         ┌───────────────┼───────────────┐                       │
-│         ▼               ▼               ▼                       │
-│  ┌────────────┐  ┌────────────┐  ┌────────────┐               │
-│  │ Fact       │  │ Scoring    │  │ Run/Audit  │               │
-│  │ Ledger     │  │ Engine     │  │ Store      │               │
-│  │ (@forge/kvs)│  │ (pure JS)  │  │ (@forge/kvs)│               │
-│  └────────────┘  └────────────┘  └────────────┘               │
-│         │               │               │                       │
-│         └───────────────┼───────────────┘                       │
-│                         ▼                                       │
-│              ┌────────────────────────┐                         │
-│              │  UI Kit 2 Frontend     │                         │
-│              │  (src/frontend/index.jsx)                         │
-│              └───────────┬────────────┘                         │
-│                          │                                       │
-│         ┌───────────────┼───────────────┐                       │
-│         ▼               ▼               ▼                       │
-│  ┌────────────┐  ┌────────────┐  ┌────────────┐               │
-│  │ Rovo Agent │  │ MCP Server │  │ Confluence │               │
-│  │ (rovo:agent)│  │ (rovo:mcp) │  │ Publish    │               │
-│  └────────────┘  └────────────┘  └────────────┘               │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    J[Jira issues and changes] --> R[Forge resolvers]
+    C[Confluence runbooks] --> R
+    G[Teamwork Graph] --> R
+    F[Synthetic evaluation fixtures] --> R
+    R --> L[(Fact ledger in Forge KVS)]
+    L --> E[Deterministic hypothesis and scoring engine]
+    E --> U[Forge UI Kit: human review]
+    U --> A[(Run and audit records)]
+    A --> P[Evidence-linked postmortem]
+    P -->|User-requested publication| C
+    A -.-> M[Rovo / MCP context tools]
 ```
 
 ### Data Flow
